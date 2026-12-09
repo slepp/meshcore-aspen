@@ -116,7 +116,7 @@ def inventory(upstream):
                 item["required_cases"] = ["authorized-valid", "invalid-boundary", "denied", "commit-failure-if-stateful"]
                 rows.append(item)
     for profile, path in (("repeater,room", "src/helpers/CommonCLI.h"),
-                          ("companion", "examples/companion_radio/NodePrefs.h")):
+                          ("companion", "src/helpers/CompanionNodePrefs.h")):
         for n, line in enumerate((upstream / path).read_text().splitlines(), 1):
             match = re.search(r'\bdef\("([^"]+)"', line)
             if match:

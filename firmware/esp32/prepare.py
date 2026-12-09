@@ -232,15 +232,18 @@ def generate(upstream, target):
                           ("companion", "companion_radio")):
         native = dest / role
         native.mkdir(exist_ok=True)
-        for path in (target / "examples" / example).iterdir():
-            if path.name in ("main.cpp", "UITask.cpp", "UITask.h") or not path.is_file():
-                continue
+        files = [p for p in (target / "examples" / example).iterdir()
+                 if p.name not in ("main.cpp", "UITask.cpp", "UITask.h") and p.is_file()]
+        if role == "companion":
+            files.append(target / "src/helpers/CompanionNodePrefs.h")
+        for path in files:
             text = path.read_text()
             if role != "companion" and path.name == "MyMesh.cpp":
                 text = preserve_shared_gps(text)
             text = re.sub(r"\bMyMesh\b", f"Onchip{role.title()}", text)
             if role == "companion":
                 text = re.sub(r"\bNodePrefs\b", "OnchipCompanionPrefs", text)
+                text = text.replace('#include <helpers/CompanionNodePrefs.h>', '#include "OnchipCompanionPrefs.h"')
             if role != "companion" and path.name == "MyMesh.h":
                 anchor = "  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);"
                 text = replace_once(text, anchor, anchor + "\n  bool onchipFlush();\n  bool onchipSavePrefs();\n  bool onchipAdvertise(bool zeroHop);")
@@ -254,11 +257,20 @@ def generate(upstream, target):
   void onchipRequestFailed();""")
                 text = replace_once(text, "void saveChannels() { _store->saveChannels(this); }",
                                     "bool saveChannels() { return _store->saveChannels(this); }")
-                text = replace_once(text, "  void savePrefs() {", "  bool savePrefs() {")
-                text = replace_once(text, "    _store->savePrefs(_prefs);", "    _prefs.onchipDirty();\n    _store->savePrefs(_prefs);")
-                text = replace_once(text, "    _store->savePrefs(_prefs);\n    _prefs.clearDirty();",
-                                    "    if (!_store->savePrefs(_prefs)) return false;\n"
-                                    "    _prefs.clearDirty();\n    return true;")
+                text = replace_once(text, """  void savePrefs() override {
+    _prefs.node_lat = sensors.node_lat;
+    _prefs.node_lon = sensors.node_lon;
+    _store->savePrefs(_prefs);
+    _prefs.clearDirty();
+  }""", """  bool savePrefsChecked() {
+    _prefs.node_lat = sensors.node_lat;
+    _prefs.node_lon = sensors.node_lon;
+    _prefs.onchipDirty();
+    if (!_store->savePrefs(_prefs)) return false;
+    _prefs.clearDirty();
+    return true;
+  }
+  void savePrefs() override { (void)savePrefsChecked(); }""")
             if path.name == "MyMesh.cpp":
                 cls = f"Onchip{role.title()}"
                 voltage = "telemetry.addVoltage(TELEM_CHANNEL_SELF, (float)board.getBattMilliVolts() / 1000.0f);"
@@ -287,7 +299,7 @@ def generate(upstream, target):
                 for function in ("setParams", "setTxPower", "setRxBoostedGainMode"):
                     text = re.sub(r"^ +radio_driver\." + function + r"\([^\n]*\);\n",
                                   "", text, flags=re.M)
-                text = re.sub(r"^  board\.(?:setLoRaFemLnaEnabled|setLoRaFemPaGainEnabled|setAdcMultiplier)\([^\n]*\);\n",
+                text = re.sub(r"^  (?:if \(!)?board\.(?:setLoRaFemLnaEnabled|setLoRaFemPaGainEnabled|setAdcMultiplier)\([^\n]*\);\n",
                               "", text, flags=re.M)
                 text = re.sub(r"^  board\.attachDynamicPrefs\([^\n]*\);\n", "", text, flags=re.M)
                 if role == "companion":
@@ -430,16 +442,16 @@ bool {cls}::onchipAdvertise(bool zeroHop) {{
                     start = text.index(f"void {cls}::handleCmdFrame(")
                     end = text.index(f"void {cls}::saveContacts(", start)
                     commands = text[start:end].replace(
-                        "savePrefs();", "if (!savePrefs()) { writeErrFrame(ERR_CODE_FILE_IO_ERROR); return; }")
+                        "savePrefs();", "if (!savePrefsChecked()) { writeErrFrame(ERR_CODE_FILE_IO_ERROR); return; }")
                     text = text[:start] + commands + text[end:]
                     start = text.index(f"bool {cls}::handleCommand(")
                     end = text.index(f"void {cls}::checkCLIRescueCmd(", start)
                     commands = text[start:end].replace(
-                        "savePrefs();", 'if (!savePrefs()) { strcpy(reply, "Error: companion preferences save failed"); return true; }')
+                        "savePrefs();", 'if (!savePrefsChecked()) { strcpy(reply, "Error: companion preferences save failed"); return true; }')
                     text = text[:start] + commands + text[end:]
                     text += """
 bool OnchipCompanion::onchipFlush() {
-  if (!savePrefs()) return onchip::companionFlushFailed("companion preferences");
+  if (!savePrefsChecked()) return onchip::companionFlushFailed("companion preferences");
   if (!pending_adverts.flush(*_store)) return onchip::companionFlushFailed("companion advert blob");
   if (!_store->saveContacts(this, save_filter)) return onchip::companionFlushFailed("companion contact metadata");
   if (!_store->saveChannels(this)) return onchip::companionFlushFailed("companion channels");
@@ -449,7 +461,7 @@ bool OnchipCompanion::onchipFlush() {
 void OnchipCompanion::onchipRequestFailed() {
   writeErrFrame(ERR_CODE_FILE_IO_ERROR);
 }
-bool OnchipCompanion::onchipSavePrefs() { return savePrefs(); }
+bool OnchipCompanion::onchipSavePrefs() { return savePrefsChecked(); }
 bool OnchipCompanion::onchipAdvertise(bool zeroHop) {
   auto* packet = _prefs.advert_loc_policy == ADVERT_LOC_NONE ?
       createSelfAdvert(_prefs.node_name) :
@@ -583,12 +595,12 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
             if role == "companion" and path.name == "DataStore.h":
                 text = replace_once(text, "void saveContacts(", "bool saveContacts(")
                 text = replace_once(text, "void saveChannels(", "bool saveChannels(")
-            if role == "companion" and path.name == "NodePrefs.h":
+            if role == "companion" and path.name == "CompanionNodePrefs.h":
                 text = replace_once(text, "  bool isDirty() const override", "  void onchipDirty() { markDirty(); }\n  bool isDirty() const override")
             # Each native application is included by exactly one wrapper TU.
             name = path.name.replace("MyMesh", f"Onchip{role.title()}")
             if role == "companion":
-                name = name.replace("NodePrefs", "OnchipCompanionPrefs")
+                name = name.replace("CompanionNodePrefs", "OnchipCompanionPrefs")
             (native / name).write_text(text)
         wrapper = f"""// Generated from pinned native application; original notices remain in {role}/.
 #include "Runtime.h"

@@ -526,7 +526,8 @@ func verifyRemoteIdentity(device protocol.DeviceInfoResponse, self protocol.Self
 	model := strings.ToLower(device.Model)
 	if device.FirmwareVersion != buildinfo.MeshCoreCompanionProtocol || strings.TrimPrefix(device.FirmwareVersionStr, "v") != buildinfo.MeshCoreReference ||
 		!strings.Contains(model, "xiao") || self.Identity().IsZero() || len(roles) != 5 {
-		return fmt.Errorf("expected native Xiao companion-v1.18.0/protocol14 and five distinct on-chip identities; model=%q firmware=%q protocol=%d",
+		return fmt.Errorf("expected native Xiao %s/protocol%d and five distinct on-chip identities; model=%q firmware=%q protocol=%d",
+			buildinfo.MeshCoreTag, buildinfo.MeshCoreCompanionProtocol,
 			device.Model, device.FirmwareVersionStr, device.FirmwareVersion)
 	}
 	for role, id := range roles {

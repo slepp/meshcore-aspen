@@ -56,7 +56,6 @@ def stage_room(output):
             text = text.replace("return FIRMWARE_BUILD_DATE;", "return __DATE__;")
             text = replace_once(text, "mesh::RTCClock& rtc, mesh::MeshTables& tables);",
                                 "mesh::RTCClock& rtc, mesh::MeshTables& tables, mesh::PacketManager& packets);")
-            text = text.replace("#define FIRMWARE_ROLE", "#undef FIRMWARE_ROLE\n#define FIRMWARE_ROLE")
             text = replace_once(text, "  void savePrefs() override {\n    _cli.savePrefs(_fs);\n  }",
                                 "  bool saveChecked() { return _cli.savePrefs(_fs); }\n"
                                 "  bool saveFailed = false;\n"
@@ -87,9 +86,8 @@ def stage_room(output):
                                 "  if (nrfmast::roomUnsafeCommand(command)) {\n"
                                 '    strcpy(reply, "Error: Room command not allowed; device settings use repeater; passwords require 1..15 bytes without edge spaces");\n'
                                 "    return;\n  }\n\n  // handle ACL related commands")
-            text = replace_once(text, "      client = acl.putClient(sender, 0);  // add to known clients (if not already known)",
-                                "      client = acl.putClient(sender, 0);\n"
-                                "      if (!client) return;")
+            if "      client = acl.putClient(sender, 0);  // add to known clients (if not already known)\n      if (client == NULL) return;" not in text:
+                raise ValueError("Pinned Pine Room ACL null check changed")
             text = replace_once(text, "    _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands",
                                 "    saveFailed = false;\n"
                                 "    _cli.handleCommand(sender_timestamp, command, reply);\n"
@@ -109,9 +107,9 @@ def stage_room(output):
             text = text.replace('#include "AdvertDataHelpers.h"', '#include <helpers/AdvertDataHelpers.h>')
             text = text.replace("OK - Advert sent", "OK - advert queued")
             text = text.replace("OK - zerohop advert sent", "OK - zerohop advert queued")
-            text = replace_once(text, '      sprintf(reply, "password now: ");\n'
-                                '      StrHelper::strncpy(&reply[14], _prefs->password, 160-15);   // echo back just to let admin know for sure!!',
-                                '      strcpy(reply, "OK: Room administrator password saved");')
+            text = replace_once(text, '        sprintf(reply, "password now: ");\n'
+                                '        StrHelper::strncpy(&reply[14], _prefs->password, 160-15);   // echo back just to let admin know for sure!!',
+                                '        strcpy(reply, "OK: Room administrator password saved");')
             text = body(text, "bool PineRoomCLI::savePrefs", """  const char* pending = "/room-prefs.pending";
   fs->remove(pending);
   File file = fs->open(pending, FILE_O_WRITE);
@@ -146,7 +144,7 @@ def stage_room(output):
   bool success = true;
   for (int i = 0; success && i < num_clients; ++i) {
     const auto* c = &clients[i];
-    if (!c->permissions || (filter && !filter(&clients[i]))) continue;
+    if (!c->permissions || c->shared_login || (filter && !filter(&clients[i]))) continue;
     success = append(c->id.pub_key, 32) &&
         append(&c->permissions, 1) &&
         append(reinterpret_cast<const uint8_t*>(&c->extra.room.sync_since), 4) &&
@@ -170,15 +168,11 @@ def stage_room(output):
   success = success && !memcmp(expected, actual, sizeof(expected));
   if (!success) { fs->remove(pending); return false; }
   return fs->rename(pending, "/room-s_contacts");""")
-            text = replace_once(text, "  PineRoomClientInfo* oldest = &clients[PINE_ROOM_CLIENTS - 1];",
-                                "  PineRoomClientInfo* oldest = nullptr;")
-            text = replace_once(text, "    c = oldest;  // evict least active contact",
-                                "    if (!oldest) return nullptr;\n    c = oldest;")
+            if "if (c == NULL) return NULL;" not in text or "if (c == NULL) return false;" not in text:
+                raise ValueError("Pinned Pine Room ACL bounds checks changed")
             text = replace_once(text, "bool PineRoomACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms) {",
                                 "bool PineRoomACL::applyPermissions(const mesh::LocalIdentity& self_id, const uint8_t* pubkey, int key_len, uint8_t perms) {\n"
                                 "  if (key_len < 1 || key_len > PUB_KEY_SIZE) return false;")
-            text = replace_once(text, "    c = putClient(id, 0);",
-                                "    c = putClient(id, 0);\n    if (!c) return false;")
         elif path.name == "RegionMap.cpp":
             start = text.index("bool PineRoomRegionMap::save(")
             end = text.index("\nPineRoomRegionEntry* PineRoomRegionMap::putRegion", start)

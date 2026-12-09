@@ -655,8 +655,8 @@ socket; see [the host process contract](../../internal/nativebot/PROTOCOL.md).
 
 #### Native wire and routing
 
-The reference is local upstream `companion-v1.18.0`,
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`:
+The reference is local upstream `companion-v1.19.0`,
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`:
 `examples/companion_radio/MyMesh.cpp` (`CMD_SEND_PATH_DISCOVERY_REQ`,
 `onContactRequest`, `onContactPathRecv`) and
 `src/helpers/BaseChatMesh.cpp` (`sendRequest`, `onPeerDataRecv`,

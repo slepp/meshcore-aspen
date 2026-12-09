@@ -431,8 +431,8 @@ The contributor CI runs this same command. The broader `make test test-release`
 targets retain the complete debug/release protocol, management, login,
 readiness and migration suites.
 
-Use Hew 0.10.0-rc1 (source
-`5672a4d39318d99785a863cd5002d33952eb269e`) with its matching standard
+Use Hew 0.11.3 (source
+`05377f06929f578b197bfca390bd519b73cbd724`) with its matching standard
 library and runtime. The released SDK provides these together. Normal builds
 select the current `hew` from `PATH`; for a Hew source checkout, run `make hew`
 and select its `build/bin` launcher.
@@ -701,7 +701,7 @@ blocking event waits use `#[offload]`; socket operations are nonblocking.
 ### Protocol dependencies
 
 * Go wire library: `github.com/meshcore-go/meshcore-go v1.5.0`
-* Native fixture revision: `81dbae592ffad40b4212bc0b37e82b38da08f4bc`
+* Native fixture revision: `a2921870ce519bc05db29e1a8aa6d717ba19624c`
 
 The authoritative host roles are `internal/roles` and `internal/policy`.
 The host bot executes the native C++ runtime through

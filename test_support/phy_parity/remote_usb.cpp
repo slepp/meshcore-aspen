@@ -50,7 +50,7 @@ int main() {
   // The upstream companion packet pools have process lifetime.
   static MyMesh native(radio_driver, rng, rtc_clock, tables, store);
   store.begin();
-  native.begin(false);
+  native.begin();
   ArduinoSerialInterface usb;
   usb.begin(Serial);
   native.startInterface(usb);

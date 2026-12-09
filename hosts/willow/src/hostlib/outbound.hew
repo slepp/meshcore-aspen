@@ -39,7 +39,7 @@ pub type Connection {
 }
 
 impl Connection {
-    fn close(consume self) {
+    pub fn close(consume self) {
         unsafe {
             mc_outbound_close(self.handle);
         };

@@ -4,10 +4,10 @@ package buildinfo
 
 const (
 	Profile = "birch"
-	ProductVersion = "0.1.6"
-	HostVersion = "birch-0.1.6"
+	ProductVersion = "0.1.7"
+	HostVersion = "birch-0.1.7"
 	MeshCoreCompanionProtocol = 14
-	MeshCoreReference = "1.18.0"
-	MeshCoreTag = "companion-v1.18.0"
-	MeshCoreCommit = "81dbae592ffad40b4212bc0b37e82b38da08f4bc"
+	MeshCoreReference = "1.19.0"
+	MeshCoreTag = "companion-v1.19.0"
+	MeshCoreCommit = "a2921870ce519bc05db29e1a8aa6d717ba19624c"
 )

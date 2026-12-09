@@ -12,6 +12,7 @@ public:
     return "native-lifecycle-test";
   }
   uint8_t getStartupReason() const override { return 0; }
+  template <typename T> void attachDynamicPrefs(T*) {}
   void reboot() override {
     assert(false && "Physical MCU reboot is forbidden");
   }

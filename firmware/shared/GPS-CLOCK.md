@@ -148,7 +148,7 @@ path correlation, airtime/deadline limits and irreversibly expired trust. They
 do not open radio connections or change a node.
 
 The firmware source is pinned to MeshCore
-[`81dbae592ffad40b4212bc0b37e82b38da08f4bc`](https://github.com/meshcore-dev/MeshCore/tree/81dbae592ffad40b4212bc0b37e82b38da08f4bc).
+[`a2921870ce519bc05db29e1a8aa6d717ba19624c`](https://github.com/meshcore-dev/MeshCore/tree/a2921870ce519bc05db29e1a8aa6d717ba19624c).
 ### Solar P1 Pro hardware and bootloader
 
 [Seeed's hardware specification](https://wiki.seeedstudio.com/meshtastic_solar_node/)
@@ -271,7 +271,7 @@ Run the native GPS tests from the application repository root with **git**, a
 C++17-capable **c++** compiler and these explicitly configured dependencies:
 
 - `GPS_TEST_UPSTREAM`: an unmodified MeshCore Git checkout at
-  `81dbae592ffad40b4212bc0b37e82b38da08f4bc`. The tests read provider/role sources
+  `a2921870ce519bc05db29e1a8aa6d717ba19624c`. The tests read provider/role sources
   from that commit and require the working `src` headers to match it. A staged
   application build directory is not a substitute for this checkout.
 - `GPS_TEST_NMEA`: the directory containing `MicroNMEA.h` and `MicroNMEA.cpp`,

@@ -12,7 +12,7 @@ type OwnedConnection {
 }
 
 impl OwnedConnection {
-    fn close(consume self) {
+    pub fn close(consume self) {
         stop(self.connection);
     }
 }

@@ -60,8 +60,8 @@ make -C firmware/nrf52840 build ENV=nrfmast_fleet_lua
 
 Preparation stages the Lua 5.5.1 sources from
 [`hew.lua`](../../packages/hew-lua/README.md), with Pine's C-stack limit of 32.
-The build uses MeshCore companion-v1.18.0,
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`.
+The build uses MeshCore companion-v1.19.0,
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`.
 The measured build uses Nordic PlatformIO 11.0.0 and
 `framework-arduinoadafruitnrf52@1.10701.0+sha.d5413016`. Production Lua links
 full newlib, not newlib-nano: Lua integer formatting and VM diagnostics require

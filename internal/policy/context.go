@@ -20,6 +20,7 @@ type ReceiveContext struct {
 	Scope      Scope
 	RegionID   uint16
 	Unscoped   bool
+	ZeroScope  bool
 }
 
 type ReplyRoute uint8

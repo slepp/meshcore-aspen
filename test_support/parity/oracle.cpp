@@ -481,6 +481,7 @@ static void routing() {
   mesh::Packet p;
   for (auto route : {ROUTE_TYPE_FLOOD, ROUTE_TYPE_TRANSPORT_FLOOD}) {
     p.header = route | (PAYLOAD_TYPE_RESPONSE << PH_TYPE_SHIFT);
+    p.transport_codes[0] = (route == ROUTE_TYPE_TRANSPORT_FLOOD) ? 1 : 0;
     for (uint8_t hops : {0,2,3,8}) {
       p.setPathHashSizeAndCount(3, hops);
       auto denied = mesh::isFloodHopLimitExceeded(&p, 8, 3, 2);
@@ -489,6 +490,12 @@ static void routing() {
             std::to_string(hops) + ",\"denied\":" + (denied ? "true" : "false"));
     }
   }
+  p.header = ROUTE_TYPE_TRANSPORT_FLOOD | (PAYLOAD_TYPE_RESPONSE << PH_TYPE_SHIFT);
+  p.transport_codes[0] = 0;
+  p.setPathHashSizeAndCount(3, 2);
+  require(!mesh::isFloodHopLimitExceeded(&p, 8, 3, 2), "scope-0 transport flood below unscoped limit");
+  p.setPathHashSizeAndCount(3, 3);
+  require(mesh::isFloodHopLimitExceeded(&p, 8, 3, 2), "scope-0 transport flood obeys unscoped limit");
   for (int flags = 0; flags < 8; ++flags) {
     auto route = mesh::chooseReplyRoute(flags&1, flags&2, flags&4);
     auto scope = mesh::chooseReplyScope(flags&1, flags&2, flags&4);
@@ -571,17 +578,27 @@ static void aclVectors() {
       admission = "{\"public_key\":\"" + hex(incoming.pub_key,32) +
                   "\",\"permissions\":130,\"last_activity\":1000}";
       auto added = acl.putClient(incoming,0x82);
-      require(added != nullptr, "native full-table admission");
-      added->last_activity = 1000;
-      victim = all_admin ? MAX_CLIENTS-1 : tied ? 1 : 2;
-      require(acl.getNumClients() == count, "ACL admission changes full capacity");
-      for (int i = 0; i < count; ++i) {
-        auto c = acl.getClientByIdx(i);
-        require(c->id.matches(i == victim ? incoming : identities[i]), "native ACL eviction/member order");
+      if (all_admin) {
+        require(added == nullptr, "native all-admin table must reject admission");
+        victim = -1;
+        require(acl.getNumClients() == count, "rejected admission altered capacity");
+        for (int i = 0; i < count; ++i) {
+          auto c = acl.getClientByIdx(i);
+          require(c->id.matches(identities[i]), "rejected all-admin admission altered entries");
+        }
+      } else {
+        require(added != nullptr, "native full-table admission");
+        added->last_activity = 1000;
+        victim = tied ? 1 : 2;
+        require(acl.getNumClients() == count, "ACL admission changes full capacity");
+        for (int i = 0; i < count; ++i) {
+          auto c = acl.getClientByIdx(i);
+          require(c->id.matches(i == victim ? incoming : identities[i]), "native ACL eviction/member order");
+        }
+        require(acl.getClient(identities[victim].pub_key,32) == nullptr, "ACL victim remains present");
+        auto older_admin = acl.getClient(identities[0].pub_key,32);
+        require(older_admin && older_admin->isAdmin(), "older administrator was evicted");
       }
-      require(acl.getClient(identities[victim].pub_key,32) == nullptr, "ACL victim remains present");
-      auto older_admin = acl.getClient(identities[0].pub_key,32);
-      require(older_admin && older_admin->isAdmin(), "older administrator was evicted");
     }
     auto result = entries(acl);
     acl.save(&fs);
@@ -644,13 +661,13 @@ static void aclAndRegions() {
   auto victim = identities.back();
   f.rng.word(1234);
   mesh::LocalIdentity extra(&f.rng);
-  require(acl.putClient(extra, PERM_ACL_READ_WRITE) != nullptr, "native admission");
-  require(acl.getClient(victim.pub_key, 32) == nullptr, "native all-admin overwrite changed");
-  event("\"event\":\"reference_exception\",\"native\":\"last_admin_evicted\",\"safe_host_outcome\":\"reject_admission\"");
+  require(acl.putClient(extra, PERM_ACL_READ_WRITE) == nullptr, "native all-admin rejection");
+  require(acl.getClient(victim.pub_key, 32) != nullptr, "all-admin entry must remain");
+  event("\"event\":\"all_admin_rejection\",\"native\":\"rejected\",\"safe_host_outcome\":\"reject_admission\"");
   acl.save(&fs, [](ClientInfo* c) { return c->isAdmin(); });
   ClientACL restored;
   restored.load(&fs, f.core.self_id);
-  require(restored.getNumClients() == MAX_CLIENTS-1, "admin-only save filter");
+  require(restored.getNumClients() == MAX_CLIENTS, "admin-only save filter");
   require(restored.getClientByIdx(0)->last_activity == 0 &&
           restored.getClientByIdx(0)->extra.room.sync_since == 1234, "persistent/transient fields");
   event("\"event\":\"restore\",\"admins\":" + std::to_string(restored.getNumClients()) +
@@ -682,6 +699,12 @@ static void aclAndRegions() {
   require(regions.findMatch(&packet, REGION_DENY_FLOOD) == region, "matching region code");
   region->flags = REGION_DENY_FLOOD;
   require(regions.findMatch(&packet, REGION_DENY_FLOOD) == nullptr, "denied region admitted");
+  packet.transport_codes[0] = 0;
+  regions.getWildcard().flags = REGION_DENY_FLOOD;
+  require(regions.findMatch(&packet, REGION_DENY_FLOOD) == nullptr, "denied wildcard admitted scope-0");
+  regions.getWildcard().flags = 0;
+  require(regions.findMatch(&packet, REGION_DENY_FLOOD) == &regions.getWildcard(), "allowed wildcard rejected scope-0");
+  packet.transport_codes[0] = code;
   region->flags = 0;
   require(regions.save(&regionsFS), "save regions");
   RegionMap restoredRegions(keys);
@@ -913,7 +936,7 @@ static void baseChatAckHashes() {
   scenario = "base-chat-ack-hashes";
   for (bool signed_message : {false,true}) {
     std::string previous;
-    for (uint8_t attempt : {3,9}) {
+    for (uint8_t attempt : {4,9}) {
       Fixture sender, receiver;
       Chat chat(receiver.radio,receiver.clock,receiver.rng,receiver.rtc,receiver.queue,receiver.tables);
       receiver.rng.word(2);

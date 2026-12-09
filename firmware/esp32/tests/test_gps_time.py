@@ -71,9 +71,9 @@ class GpsTimeTest(unittest.TestCase):
         ], text=True)
         anchors = (
             "    long time_valid = 0;",
-            "            bool parsed = nmea.process(c);",
-            "        if (!isValid()) time_valid = 0;",
-            "            if (isValid()) {\n                time_valid ++;",
+            "                    const char* messageId = nmea.getMessageID();",
+            "        if (!isValid() || (millis() - _last_nmea_ms) > 2000) time_valid = 0;   // no stale time",
+            "        if (isValid()) time_valid++;",
         )
         for anchor in anchors:
             for replacement in ("", anchor + "\n" + anchor):
@@ -94,50 +94,27 @@ class GpsTimeTest(unittest.TestCase):
             target = Path(directory)
             sensors = target / "src/helpers/sensors"
             sensors.mkdir(parents=True)
-            original = subprocess.check_output([
-                "git", "-C", str(upstream), "show",
-                f"{REVISION}:src/helpers/sensors/MicroNMEALocationProvider.h",
-            ], text=True)
-            (sensors / "MicroNMEALocationProvider.h").write_text(original)
-            manager = subprocess.check_output([
-                "git", "-C", str(upstream), "show",
-                f"{REVISION}:src/helpers/sensors/EnvironmentSensorManager.cpp",
-            ], text=True)
-            (sensors / "EnvironmentSensorManager.cpp").write_text(manager)
+            for name in ("MicroNMEALocationProvider.h", "RakI2cGpsDriver.h", "RakLocationProvider.h"):
+                content = subprocess.check_output([
+                    "git", "-C", str(upstream), "show",
+                    f"{REVISION}:src/helpers/sensors/{name}",
+                ], text=True)
+                (sensors / name).write_text(content)
             MODULE.stage_gps_time(target)
-            staged = (sensors / "MicroNMEALocationProvider.h").read_text()
-            staged_manager = (sensors / "EnvironmentSensorManager.cpp").read_text()
+            staged = {name: (sensors / name).read_text()
+                      for name in ("MicroNMEALocationProvider.h", "RakI2cGpsDriver.h", "RakLocationProvider.h")}
             MODULE.stage_gps_time(target)
-            self.assertEqual(staged, (sensors / "MicroNMEALocationProvider.h").read_text())
-            self.assertEqual(staged_manager, (sensors / "EnvironmentSensorManager.cpp").read_text())
-            previous = ("const uint32_t utc = getTimestamp();\n"
-                        "                    if (!meshcore::publishGpsTime(utc)) return;\n"
-                        "                    _clock->setCurrentTime(utc);")
-            (sensors / "MicroNMEALocationProvider.h").write_text(staged.replace(
-                "if (!meshcore::publishGpsTime(getTimestamp())) return;", previous))
-            MODULE.stage_gps_time(target)
-            self.assertEqual(staged, (sensors / "MicroNMEALocationProvider.h").read_text())
-            rak = staged_manager.split("class RAK12500LocationProvider", 1)[1].split(
-                "static RAK12500LocationProvider", 1)[0]
-            (sensors / "RakGpsProvider.h").write_text("class RAK12500LocationProvider" + rak)
+            for name, text in staged.items():
+                self.assertEqual(text, (sensors / name).read_text())
             binary = target / "gps-time"
-            subprocess.run([
-                "c++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra",
-                "-I" + str(ROOT / "firmware/esp32/tests/gps_seams"),
-                "-I" + str(ROOT / "test_support/parity/seams"),
-                "-I" + str(nmea), "-I" + str(target / "src"),
-                "-I" + str(upstream / "src/helpers/sensors"), "-I" + str(upstream / "src"),
-                str(ROOT / "firmware/esp32/tests/gps_time.cpp"),
-                str(nmea / "MicroNMEA.cpp"), "-o", str(binary),
-            ], check=True, env={**os.environ, "TMPDIR": str(work)})
-            subprocess.run([str(binary)], check=True)
-            subprocess.run([
-                "c++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra",
-                "-I" + str(ROOT / "firmware/esp32/tests/gps_seams"),
-                "-I" + str(ROOT / "test_support/parity/seams"),
-                "-I" + str(nmea), "-I" + str(target / "src"),
-                "-I" + str(upstream / "src/helpers/sensors"), "-I" + str(upstream / "src"),
-                str(ROOT / "firmware/esp32/tests/gps_rak.cpp"),
-                str(nmea / "MicroNMEA.cpp"), "-o", str(binary),
-            ], check=True, env={**os.environ, "TMPDIR": str(work)})
-            subprocess.run([str(binary)], check=True)
+            for source in ("gps_time.cpp", "gps_rak.cpp"):
+                subprocess.run([
+                    "c++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra",
+                    "-I" + str(ROOT / "firmware/esp32/tests/gps_seams"),
+                    "-I" + str(ROOT / "test_support/parity/seams"),
+                    "-I" + str(nmea), "-I" + str(target / "src"),
+                    "-I" + str(upstream / "src/helpers/sensors"), "-I" + str(upstream / "src"),
+                    str(ROOT / "firmware/esp32/tests" / source),
+                    str(nmea / "MicroNMEA.cpp"), "-o", str(binary),
+                ], check=True, env={**os.environ, "TMPDIR": str(work)})
+                subprocess.run([str(binary)], check=True)

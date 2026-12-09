@@ -1599,7 +1599,8 @@ bool WifiKissMultiplexer::extension(uint8_t slot, const uint8_t *decoded,
     return true;
   }
   if (command == HW_CMD_SET_RADIO || command == HW_CMD_SET_TX_POWER ||
-      command == HW_CMD_REBOOT) {
+      command == HW_CMD_REBOOT || command == HW_CMD_SET_AGC_RESET_INTERVAL ||
+      command == HW_CMD_SET_FEM_STATE) {
     const bool same_radio = command == HW_CMD_SET_RADIO && n == 10 &&
                             memcmp(data, _profile, 10) == 0;
     const bool same_power =

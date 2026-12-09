@@ -24,7 +24,7 @@ diff --git a/src/helpers/radiolib/RadioLibWrappers.cpp b/src/helpers/radiolib/Ra
 diff --git a/src/helpers/radiolib/SX126xReset.h b/src/helpers/radiolib/SX126xReset.h
 --- a/src/helpers/radiolib/SX126xReset.h
 +++ b/src/helpers/radiolib/SX126xReset.h
-@@ -1,37 +1,29 @@
+@@ -1,36 +1,25 @@
  #pragma once
  
  #include <RadioLib.h>
@@ -55,15 +55,12 @@ diff --git a/src/helpers/radiolib/SX126xReset.h b/src/helpers/radiolib/SX126xRes
 -#ifdef SX126X_DIO2_AS_RF_SWITCH
 -  radio->setDio2AsRfSwitch(SX126X_DIO2_AS_RF_SWITCH);
 -#endif
-+  int16_t status = radio->resetAGC();
- #ifdef SX126X_RX_BOOSTED_GAIN
+-  // always reapply: the gain may have been changed at runtime even when no build default is set
 -  radio->setRxBoostedGainMode(rx_boost_gain);
-+  // RadioLib restores enabled gain from its cache; preserve disabled gain too.
-+  if (status == RADIOLIB_ERR_NONE && !rx_boost_gain)
-+    status = radio->setRxBoostedGainMode(false);
-+#else
-+  (void)rx_boost_gain;
- #endif
++  int16_t status = radio->resetAGC();
++  // Always reapply: the gain may have been changed at runtime even without a build default.
++  if (status == RADIOLIB_ERR_NONE)
++    status = radio->setRxBoostedGainMode(rx_boost_gain);
  #ifdef SX126X_REGISTER_PATCH
 -  uint8_t r_data = 0;
 -  radio->readRegister(0x8B5, &r_data, 1);
@@ -81,3 +78,15 @@ diff --git a/src/helpers/radiolib/SX126xReset.h b/src/helpers/radiolib/SX126xRes
 +  if (status != RADIOLIB_ERR_NONE)
 +    MESH_DEBUG_PRINTLN("SX126x AGC reset failed (error %d); reception will retry", int(status));
  }
+diff --git a/examples/kiss_modem/KissModem.h b/examples/kiss_modem/KissModem.h
+--- a/examples/kiss_modem/KissModem.h
++++ b/examples/kiss_modem/KissModem.h
+@@ -265,6 +265,8 @@ public:
+             mesh::Radio& radio, mesh::MainBoard& board, SensorManager& sensors);
+ 
+   void begin();
++  // Shared-modem wrappers coordinate AGC resets with queued TX directly.
++  void disableAgcReset() { _agc_reset_interval_sec = 0; }
+   void loop();
+ 
+   void setRadioCallback(SetRadioCallback cb) { _setRadioCallback = cb; }

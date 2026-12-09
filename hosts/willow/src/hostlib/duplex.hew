@@ -71,7 +71,7 @@ pub type Descriptor {
 }
 
 impl Descriptor {
-    fn close(consume self) {
+    pub fn close(consume self) {
         unsafe {
             mc_close(self.fd);
         };

@@ -91,7 +91,7 @@ The regular V3 uses an **ESP32-S3FN8**, with **8 MiB flash and no PSRAM**, and a
 SX1262. It is not the S3R8 PSRAM configuration used by Aspen.
 
 The profile extends MeshCore's `Heltec_lora32_v3` variant at
-`companion-v1.18.0` (`81dbae592ffad40b4212bc0b37e82b38da08f4bc`):
+`companion-v1.19.0` (`a2921870ce519bc05db29e1a8aa6d717ba19624c`):
 
 | Signal | GPIO / upstream setting |
 | --- | --- |
@@ -107,7 +107,7 @@ Keep the upstream reset and TCXO behavior. Do not substitute GPIO12 for
 
 References: [Heltec V3 datasheet](https://resource.heltec.cn/download/WiFi_LoRa_32_V3/HTIT-WB32LA_V3(Rev1.1).pdf),
 [Espressif ESP32-S3 ordering information](https://documentation.espressif.com/esp32-s3_datasheet_en.pdf),
-and [pinned MeshCore variant](https://github.com/meshcore-dev/MeshCore/blob/81dbae592ffad40b4212bc0b37e82b38da08f4bc/variants/heltec_v3/platformio.ini).
+and [pinned MeshCore variant](https://github.com/meshcore-dev/MeshCore/blob/a2921870ce519bc05db29e1a8aa6d717ba19624c/variants/heltec_v3/platformio.ini).
 
 ## Build limits
 

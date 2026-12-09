@@ -323,8 +323,9 @@ def room_source(text):
     text = replace(text, "  auto client = acl.getClientByIdx(i);\n  if (type == PAYLOAD_TYPE_TXT_MSG",
                    "  auto client = acl.getClientByIdx(i);\n"
                    "  rememberClientOrigin(client);\n  if (type == PAYLOAD_TYPE_TXT_MSG")
-    text = replace(text, "\n    client->last_activity = getRTCClock()->getCurrentTime();",
-                   "\n    rememberClientOrigin(client);\n"
+    text = replace(text, "    client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len); // store a copy of path, for sendDirect()\n    client->last_activity = getRTCClock()->getCurrentTime();",
+                   "    client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len); // store a copy of path, for sendDirect()\n"
+                   "    rememberClientOrigin(client);\n"
                    "    client->last_activity = getRTCClock()->getCurrentTime();")
     text = replace(text, "  mesh::Utils::sha256((uint8_t *)&client->extra.room.pending_ack, 4, reply_data, len, client->id.pub_key, PUB_KEY_SIZE);", "")
     text = replace(text, "  if (reply) {\n    if (client->out_path_len == OUT_PATH_UNKNOWN)", """  if (reply) {

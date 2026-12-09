@@ -88,9 +88,17 @@ fn main() {
     assert(vm.call("bad", Vec.new()).is_err());
     assert(vm.call("missing", Vec.new()).is_err());
     assert(vm.call("spin", Vec.new()).is_err());
-    assert(vm.instructions() > 100000);
+    assert(vm.instructions() > 0);
     assert(values(vm.call("echo", Vec.new()).expect("call after failed invocation")).is_empty());
     assert(vm.peak_bytes() > 0);
+    {
+        var limits = lua.default_limits();
+        limits.active_us = 5000000;
+        let fueled = lua.open(limits).expect("open fuel limit");
+        fueled.load("function spin() while true do end end".to_bytes()).expect("load fuel limit");
+        assert(fueled.call("spin", Vec.new()).is_err());
+        assert(fueled.instructions() == 100001);
+    };
     {
         let closing = lua.open(lua.default_limits()).expect("open pending close");
         closing.load("function f() return host('pending') end".to_bytes()).expect("load");

@@ -17,8 +17,8 @@ requires that setup before roles,
 identities, administration or OTA can start. A private image with compiled
 credentials uses the separate source-build procedure below.
 
-New source builds use the **Aspen 0.1.23** product version, based on MeshCore
-1.18.0. `ver` and companion device information report `aspen-0.1.23`,
+New source builds use the **Aspen 0.1.25** product version, based on MeshCore
+1.19.0. `ver` and companion device information report `aspen-0.1.25`,
 independently of saved device/role names,
 keys and enabled services. Start administration with `help`, `help wifi` and
 `get owner.info`; see the [app endpoint guide](../shared/ANDROID.md#choose-the-endpoint-for-app-settings).
@@ -305,7 +305,7 @@ and consumed claims are not retried automatically.
 
 Integration code is Apache-2.0; generated native sources retain their original
 notices. Build/checker inputs pin MeshCore
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc` (`companion-v1.18.0`).
+`a2921870ce519bc05db29e1a8aa6d717ba19624c` (`companion-v1.19.0`).
 
 ## Build and integration
 

@@ -339,4 +339,11 @@ func TestZeroTransportCodeUsesWildcardAdmission(t *testing.T) {
 			t.Fatal("zero code ignored wildcard admission")
 		}
 	}
+	p.WildcardFlags = 0
+	p.FloodMaxHops, p.UnscopedMaxHops = 8, 1
+	oneHop, _ := NewPath(1, []byte{0xaa})
+	zeroScoped := ResolveReceiveContext(p, TransportFlood, oneHop, 2, []byte{1}, 0)
+	if !zeroScoped.ZeroScope || AllowForward(Repeater, p, zeroScoped, 2, [32]byte{}) || AllowForward(Room, p, zeroScoped, 2, [32]byte{}) {
+		t.Fatalf("scope-0 transport flood bypassed unscoped hop limit: %+v", zeroScoped)
+	}
 }

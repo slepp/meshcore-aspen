@@ -382,7 +382,7 @@ or `uploadfs` on this initialized node.
 ## Build and offline checks
 
 Use the pinned native revision
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`, ESP32 platform 6.11.0, and
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`, ESP32 platform 6.11.0, and
 `platformio.public.ini.example`, not a private fleet profile or `.env.dev.local`.
 From the repository root:
 

@@ -140,14 +140,14 @@ authorization must not become a requirement for ordinary user interaction.
 The supported board is the XIAO nRF52840/Wio SX1262.
 This image reuses upstream packet/authentication
 behavior and native repeater administration; bot commands are ordinary message
-text. The build and native checks pin 1.18.0. Later-release and extension
+text. The build and native checks pin 1.19.0. Later-release and extension
 interoperability need checks against the selected radios and relays before
 deployment.
 
 ## Hardware and management
 
-The build exports MeshCore `companion-v1.18.0`,
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`. Core routing is unmodified;
+The build exports MeshCore `companion-v1.19.0`,
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`. Core routing is unmodified;
 the build makes the repeater's existing `handleCommand` virtual so its native
 authenticated/encrypted admin CLI can also dispatch the small bot settings.
 Native ACL, message authentication, replay checks and replies are retained.

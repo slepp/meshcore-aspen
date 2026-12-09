@@ -318,7 +318,7 @@ or use RF loopback to administer its co-located repeater.
 The image reuses the pinned upstream nRF `SerialBLEInterface`, Nordic UART
 service, encrypted/MITM pairing, secured-connection gate and frame transport.
 The protocol is MeshCore companion **v13**, from
-`companion-v1.18.0` / `81dbae592ffad40b4212bc0b37e82b38da08f4bc`.
+`companion-v1.19.0` / `a2921870ce519bc05db29e1a8aa6d717ba19624c`.
 Frame numbers are extracted from that pinned native source. This is a bounded
 implementation of its existing commands, not a separate phone protocol.
 The upstream BLE DFU service is omitted so pairing does not grant firmware

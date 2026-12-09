@@ -1558,7 +1558,7 @@ pub actor Role {
                 forward.pathlen = p.pathlen + 1;
             } else if flood(p) {
                 allowed = p.kind != 9 && count < prefs.flood && (count + 1) * w <= 64;
-                if p.route == 1 && count >= prefs.unscoped {
+                if unscoped && count >= prefs.unscoped {
                     allowed = false;
                 }
                 if p.kind == 4 && count >= prefs.adverts {

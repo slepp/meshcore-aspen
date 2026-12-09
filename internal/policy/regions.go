@@ -44,7 +44,8 @@ func regionScopes(r Region) []Scope {
 func ResolveReceiveContext(p Preferences, route Route, path Path, payloadType uint8, payload []byte, transportCode uint16) ReceiveContext {
 	ctx := ReceiveContext{Route: route, Path: path}
 	if route == Flood || (route == TransportFlood && transportCode == 0) {
-		// A zero transport code is an unscoped flood in MeshCore 1.18.
+		// A zero transport code is treated as an unscoped flood in MeshCore 1.19.
+		ctx.ZeroScope = route == TransportFlood && transportCode == 0
 		ctx.Unscoped = p.WildcardFlags&RegionDenyFlood == 0
 		return ctx
 	}
@@ -87,7 +88,8 @@ func AllowForward(profile Profile, p Preferences, ctx ReceiveContext, payloadTyp
 		return true
 	}
 	hops := ctx.Path.Count()
-	if hops >= p.FloodMaxHops || (ctx.Route == Flood && hops >= p.UnscopedMaxHops) ||
+	if hops >= p.FloodMaxHops ||
+		((ctx.Route == Flood || (ctx.Route == TransportFlood && ctx.ZeroScope)) && hops >= p.UnscopedMaxHops) ||
 		(payloadType == payloadAdvert && hops >= p.AdvertMaxHops) {
 		return false
 	}

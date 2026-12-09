@@ -2,8 +2,11 @@
 
 Ordinary records use KISS port 0, SETHARDWARE (6); negotiated MKISS sessions
 also use ports 1–3 as described below. Integers are unsigned
-little-endian unless stated otherwise. IDs 0x20–0x26 and 0xFA are unused by
-MeshCore companion-v1.18.0. Ordinary control responses retain their existing
+little-endian unless stated otherwise. IDs 0x20–0x26 and 0xFA are reserved by
+the shared modem for queued PHY version 1 and intercepted before KissModem (in
+MeshCore 1.19.0, upstream KissModem assigns 0x20 and 0x21 to standalone RX
+boosted gain commands; shared modems manage RX gain through shared-device
+administration). Ordinary control responses retain their existing
 wire formats. A client must negotiate before using extensions.
 
 | Request | Payload | Response |

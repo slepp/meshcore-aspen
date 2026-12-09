@@ -193,7 +193,8 @@ func verifyRadio(info protocol.SelfInfoResponse, cfg app.Config) error {
 func verifyStock(device protocol.DeviceInfoResponse, self protocol.SelfInfoResponse, roles map[string]meshcore.Identity) error {
 	if strings.TrimPrefix(device.FirmwareVersionStr, "v") != buildinfo.MeshCoreReference || device.FirmwareVersion != buildinfo.MeshCoreCompanionProtocol ||
 		device.Model == "" || strings.Contains(strings.ToLower(device.Model), "go tcp host") {
-		return fmt.Errorf("this check requires MeshCore companion-v1.18.0/protocol 14; received version=%q protocol=%d model=%q",
+		return fmt.Errorf("this check requires MeshCore %s/protocol %d; received version=%q protocol=%d model=%q",
+			buildinfo.MeshCoreTag, buildinfo.MeshCoreCompanionProtocol,
 			device.FirmwareVersionStr, device.FirmwareVersion, device.Model)
 	}
 	if self.Identity().IsZero() {

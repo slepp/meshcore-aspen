@@ -22,8 +22,9 @@ inline bool unsafeCLI(const char *command) {
       "set tx ",         "set int",     "set agc",   "set rxboost",
       "set rxgain",      "set fem",     "set cad",   "set adc",
       "set powersaving", "sensor set",  "set gps",   "set bridge",
-      "gps on",          "gps off",     "gps sync",  "powersaving",
-      "log start"};
+      "gps on",          "gps off",     "gps sync",  "gps once",
+      "gps period ",     "gps firstfix ", "gps guard ", "gps fence ",
+      "powersaving",     "log start"};
   for (auto item : blocked)
     if (prefix(command, item))
       return true;

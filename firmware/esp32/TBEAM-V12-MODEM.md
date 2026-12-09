@@ -128,7 +128,7 @@ PSRAM on the board; there is no internal-memory fallback. Radio ISR/DMA
 buffers retain their existing internal-memory allocation.
 
 The profiles inherit MeshCore's `LilyGo_TBeam_SX1276` or `LilyGo_TBeam_SX1262`
-variant at `81dbae592ffad40b4212bc0b37e82b38da08f4bc`, including its radio,
+variant at `a2921870ce519bc05db29e1a8aa6d717ba19624c`, including its radio,
 PMU and battery wiring. They do not add a display interface or GNSS setup.
 See the [LilyGO original T-Beam hardware guide](https://github.com/Xinyuan-LilyGO/LilyGo-LoRa-Series/blob/master/docs/en/t_beam/t_beam_hw.md)
 for memory, radio variants and the v1.2 power-management connections.

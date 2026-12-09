@@ -362,8 +362,8 @@ An admitted request has a 30-second deadline. Replies must authenticate to
 the configured full key and match the pending request, generation, grant and
 deadline. Local reflection is not a remote sample. A correlated authenticated
 PATH response can repair the outbound route. Status decoding uses the
-56-byte native v1.18.0 stats layout from MeshCore revision
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`; other wire layouts are not negotiated.
+56-byte native v1.19.0 stats layout from MeshCore revision
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`; other wire layouts are not negotiated.
 
 Timeout, malformed response or TX failure backs off from twice the owner
 interval, up to the larger of that interval and the discovery cooldown. Three failed direct

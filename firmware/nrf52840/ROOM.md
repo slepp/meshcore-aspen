@@ -86,7 +86,7 @@ backup, or select Lua and restart.
 ## Limits and retained state
 
 The Room uses MeshCore's Room role from revision
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`, with separate persistence paths and
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`, with separate persistence paths and
 bounded storage. It does not use Aspen's PSRAM layout.
 
 | Resource | Pine limit or behavior |

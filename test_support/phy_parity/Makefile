@@ -16,7 +16,7 @@ OBJECTS := $(BUILD)/KissModem.o $(BUILD)/WifiKissMultiplexer.o $(BUILD)/RadioDas
  $(addprefix $(BUILD)/ed/,$(addsuffix .o,$(ED_UNITS)))
 NATIVE_CORE_OBJECTS := $(filter $(BUILD)/Identity.o $(BUILD)/Utils.o $(BUILD)/crypto/%.o $(BUILD)/ed/%.o,$(OBJECTS))
 .DEFAULT_GOAL := test
-USB_HELPERS := AdvertDataHelpers BaseChatMesh ConfigSerializer IdentityStore TransportKeyStore TxtDataHelpers StaticPoolPacketManager ArduinoSerialInterface
+USB_HELPERS := AdvertDataHelpers BaseChatMesh CommonGpsPrefs CommonRadioPrefs ConfigSerializer DynamicConfigSerializer IdentityStore TransportKeyStore TxtDataHelpers StaticPoolPacketManager ArduinoSerialInterface
 USB_BASE64 ?= $(ROOT)/.tmp/native-test-deps/base64/src
 USB_LIB_OBJECTS = $(patsubst $(BUILD)/%,$(BUILD)/usb/%,\
 	$(filter-out $(BUILD)/KissModem.o $(BUILD)/WifiKissMultiplexer.o,$(OBJECTS)))

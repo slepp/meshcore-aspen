@@ -138,7 +138,7 @@ separate final 64 KiB coredump partition.
 ## Wiring references
 
 Profiles inherit MeshCore's board support at
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`; Aspen does not duplicate its pin
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`; Aspen does not duplicate its pin
 definitions. Heltec uses `variants/heltec_v4_r8` and `qio_opi` memory;
 T-Beam Supreme uses `variants/lilygo_tbeam_supreme_SX1262`, its `TBeamBoard`
 power-management helper and `qio_qspi` memory. The Supreme profile explicitly

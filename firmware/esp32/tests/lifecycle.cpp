@@ -748,9 +748,9 @@ static void companion_cli_v14() {
   assert(cli("set name CLI-retained") == "OK");
   assert(cli("get name") == "> CLI-retained");
   assert(cli("set tz.offset -7") == "OK");
-  assert(cli("get tz.offset") == "> -7");
+  assert(cli("get tz.offset") == "> -7.0");
   assert(cli("set tz.offset 15").find("Error") == 0);
-  assert(cli("get tz.offset") == "> -7");
+  assert(cli("get tz.offset") == "> -7.0");
   for (const char *command : {"poweroff", "shutdown", "set radio 915,250,7,5",
        "set radio.rxgain on", "set tx 10", "set wifi.enabled 0", "get wifi.pwd"}) {
     assert(cli(command).find("Error:") == 0);
@@ -766,7 +766,7 @@ static void companion_cli_v14() {
     restarted.command(request);
     const auto frame = restarted.response(f);
     const std::string reply(frame.begin() + 1, frame.end());
-    assert(frame[0] == 29 && reply == (!strcmp(command, "get name") ? "> CLI-retained" : "> -7"));
+    assert(frame[0] == 29 && reply == (!strcmp(command, "get name") ? "> CLI-retained" : "> -7.0"));
   }
   assert(identity_test::durable == identities);
   puts("PASS companion protocol14 CLI, prefix handling, shared-device fences and retained role preferences");

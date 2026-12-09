@@ -16,7 +16,7 @@ void pinMode(int, int) {}
 void digitalWrite(int, int) {}
 int digitalRead(int) { return HIGH; }
 void LocationProvider::sendSentence(const char*) {}
-struct SerialInput : Stream {
+struct SerialInput : HardwareSerial {
   std::deque<char> input;
   int available() override { return input.size(); }
   int read() override { const char c = input.front(); input.pop_front(); return c; }
@@ -28,12 +28,14 @@ struct SerialInput : Stream {
 struct RTC : mesh::RTCClock {
   uint32_t utc = 0;
   unsigned writes = 0;
+  uint32_t getCurrentTime() override { return utc; }
   void setCurrentTime(uint32_t value) override { utc = value; ++writes; }
 };
 int main() {
   RTC clock;
   SerialInput serial;
-  MicroNMEALocationProvider gps(serial, &clock, -1, -1);
+  NmeaGpsDriver driver(serial);
+  MicroNMEALocationProvider gps(driver, &clock);
   meshcore::gpsTimeHandler() = [](uint32_t utc) {
     ++updates; lastUtc = utc; assert(trusted.refresh(utc, uint32_t(now)));
   };

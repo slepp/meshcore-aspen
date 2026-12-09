@@ -55,7 +55,7 @@ type OwnedProcess {
 }
 
 impl OwnedProcess {
-    fn close(consume self) {
+    pub fn close(consume self) {
         unsafe {
             mc_child_drop(self.pid);
         };
@@ -214,7 +214,7 @@ type OwnedChild {
 }
 
 impl OwnedChild {
-    fn close(consume self) {
+    pub fn close(consume self) {
         stop(self.child);
     }
 }

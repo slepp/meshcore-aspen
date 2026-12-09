@@ -30,7 +30,7 @@ pub type Listener {
 }
 
 impl Listener {
-    fn close(consume self) {
+    pub fn close(consume self) {
         unsafe {
             hew_listener_close(self.handle);
         };

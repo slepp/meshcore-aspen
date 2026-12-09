@@ -350,5 +350,5 @@ broker's password as MeshCore identity authentication.
   revision `375c180d5a819e5e9262f7b989586d7847abf9c8`:
   README output format, `packet_capture.py`, and `auth_token.py`.
 - Native parser/hash/signing: meshcore-dev/MeshCore
-  `81dbae592ffad40b4212bc0b37e82b38da08f4bc`, the on-device build pin.
+  `a2921870ce519bc05db29e1a8aa6d717ba19624c`, the on-device build pin.
   Host parser/hash/signing: meshcore-go `v1.5.0`.

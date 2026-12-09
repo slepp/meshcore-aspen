@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <helpers/sensors/MicroNMEALocationProvider.h>
+#include <helpers/sensors/RakLocationProvider.h>
 #include "../../nrf52840/PineTrustedTime.h"
 #include <cassert>
 #include <cstdio>
@@ -14,82 +14,60 @@ void digitalWrite(int, int) {}
 int digitalRead(int) { return HIGH; }
 void LocationProvider::sendSentence(const char*) {}
 
-struct Gnss {
-  bool fresh = true, fix = true, dateValid = true, timeValid = true, resolved = true;
-  unsigned year = 2026, month = 10;
-  uint32_t utc = 1791028800u;
-  unsigned epochReads = 0;
-  bool getPVT(unsigned wait) { assert(wait == 8); return fresh; }
-  bool getGnssFixOk(unsigned) { return fix; }
-  long getLatitude(unsigned) { return 530000000; }
-  long getLongitude(unsigned) { return -1130000000; }
-  long getAltitude(unsigned) { return 650000; }
-  int getSIV(unsigned) { return 10; }
-  bool getDateValid(unsigned) { return dateValid; }
-  bool getTimeValid(unsigned) { return timeValid; }
-  bool getTimeFullyResolved(unsigned) { return resolved; }
-  unsigned getYear(unsigned) { return year; }
-  unsigned getMonth(unsigned) { return month; }
-  uint32_t getUnixEpoch(unsigned) { ++epochReads; return utc; }
-} ublox_GNSS;
+TestUbloxState ublox_GNSS;
 
-#include <helpers/sensors/RakGpsProvider.h>
-
-struct SerialInput : Stream {
-  int available() override { return 0; }
-  int read() override { return -1; }
-  size_t write(const uint8_t*, size_t count) override { return count; }
-};
 struct RTC : mesh::RTCClock {
   uint32_t utc = 0;
+  uint32_t getCurrentTime() override { return utc; }
   void setCurrentTime(uint32_t value) override { utc = value; }
 };
 
 int main() {
   RTC clock;
-  SerialInput serial;
-  MicroNMEALocationProvider nmea(serial, &clock, -1, -1);
-  RAK12500LocationProvider gps;
+  RakI2cGpsDriver driver(Wire);
+  RakLocationProvider gps(driver, &clock);
+  assert(gps.detect(10));
+  gps.setGpsOn(true);
   meshcore::gpsTimeHandler() = [](uint32_t utc) {
     ++updates; assert(trusted.refresh(utc, now));
   };
   gps.loop();
-  assert(updates == 1 && clock.utc == ublox_GNSS.utc && trusted.fresh(now));
+  const uint32_t firstUtc = 1791028800u; // 2026-10-03 12:00:00 UTC
+  assert(updates == 1 && clock.utc == firstUtc && trusted.fresh(now));
   assert(gps.isValid() && gps.getLatitude() == 53000000 &&
          gps.getLongitude() == -113000000 && gps.getAltitude() == 650000 &&
-         gps.satellitesCount() == 10 && gps.getTimestamp() == ublox_GNSS.utc);
+         gps.satellitesCount() == 10 && gps.getTimestamp() == long(firstUtc));
 
   ublox_GNSS.fresh = false;
   now += 3600001;
   gps.loop();
   trusted.poll(now);
   assert(updates == 1 && !gps.isValid() && !trusted.fresh(now));
-  assert(gps.getTimestamp() == 0 && ublox_GNSS.epochReads == 1);
   ublox_GNSS.fresh = true;
   for (bool* flag : {&ublox_GNSS.dateValid, &ublox_GNSS.timeValid, &ublox_GNSS.resolved}) {
     *flag = false; gps.loop();
-    assert(updates == 1 && gps.isValid() && ublox_GNSS.epochReads == 1);
+    assert(updates == 1 && gps.isValid() && gps.getTimestamp() == 0);
     *flag = true;
   }
-  for (unsigned year : {2019u, 2100u}) {
+  for (uint16_t year : {uint16_t(2019), uint16_t(2100)}) {
     ublox_GNSS.year = year; gps.loop();
-    assert(updates == 1 && ublox_GNSS.epochReads == 1);
+    assert(updates == 1 && gps.getTimestamp() == 0);
   }
   ublox_GNSS.year = 2026;
-  for (unsigned month : {0u, 13u}) {
+  for (uint8_t month : {uint8_t(0), uint8_t(13)}) {
     ublox_GNSS.month = month; gps.loop();
-    assert(updates == 1 && ublox_GNSS.epochReads == 1);
+    assert(updates == 1 && gps.getTimestamp() == 0);
   }
   ublox_GNSS.month = 10;
   ublox_GNSS.fix = false; gps.loop();
   assert(updates == 1 && !gps.isValid());
   ublox_GNSS.fix = true;
-  ublox_GNSS.utc = 0; gps.loop();
-  assert(updates == 1 && clock.utc == 1791028800u);
-  ublox_GNSS.utc = 1791032460u; gps.loop();
-  assert(updates == 2 && trusted.fresh(now) && clock.utc == ublox_GNSS.utc);
+  ublox_GNSS.hour = 13; ublox_GNSS.minute = 1; ublox_GNSS.second = 0;
+  gps.loop();
+  assert(updates == 2 && trusted.fresh(now) && clock.utc == 1791032460u);
   meshcore::gpsTimeHandler() = nullptr;
-  ++ublox_GNSS.utc; gps.loop();
-  assert(clock.utc == ublox_GNSS.utc);
+  ublox_GNSS.second = 1;
+  gps.loop();
+  assert(clock.utc == 1791032461u);
   puts("PASS pinned RAK12500 provider: fresh valid UTC, board RTC, location, expiry, invalid UTC and reacquisition");
 }

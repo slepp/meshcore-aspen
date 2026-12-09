@@ -479,6 +479,7 @@ void setup() {
   modem->setGetCurrentRssiCallback(onGetCurrentRssi);
   modem->setGetStatsCallback(onGetStats);
   modem->begin();
+  modem->disableAgcReset();
   if (dispatch_watched) esp_task_wdt_reset();
 #if defined(USE_SX1262) || defined(USE_SX1268) || defined(USE_LR2021)
   kiss_stream.attachRadio(radio_driver, rng, onSetRadio, onSetTxPower,

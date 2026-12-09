@@ -363,7 +363,7 @@ Reset Path/relogin when moving between radios.
 ## Focused validation
 
 The generic image builds with native MeshCore
-`81dbae592ffad40b4212bc0b37e82b38da08f4bc`, espressif32 6.11.0,
+`a2921870ce519bc05db29e1a8aa6d717ba19624c`, espressif32 6.11.0,
 Arduino 2.0.17 and ESP-IDF4.4.7, with Lua 5.5.1 and WAMR 2.4.1.
 
 ```sh
