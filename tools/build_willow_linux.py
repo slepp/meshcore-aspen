@@ -148,12 +148,26 @@ def prepare(root, destination, image, runtime, *, prepared=False, curl_source=No
         )
         libraries = [recipe[i + 1] for i, a in enumerate(recipe) if a == "--link-lib"]
         libraries = [a.replace(str(destination), "/src") for a in libraries]
+        symbols = {
+            line.split()[-1]
+            for line in output(
+                ["nm", "--defined-only", "-g", obj],
+                cwd=destination / "hosts/willow",
+            ).splitlines()
+            if line.split()
+        }
+        entry_flags = (
+            ["-Wl,--defsym=main=__hew_shim_entry"]
+            if "__hew_shim_entry" in symbols and "main" not in symbols
+            else []
+        )
         link = [
             "cc",
             obj,
             "/runtime/libhew.a",
             "-o",
             f"build/{binary}",
+            *entry_flags,
             "-Wl,--gc-sections",
             "-Wl,--strip-all",
             "-lpthread",
