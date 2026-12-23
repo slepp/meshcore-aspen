@@ -101,7 +101,15 @@ void servicePacketPrograms() {
 bool packetProgramReport(unsigned slot, mp_report &report) {
   return service && slot < packet_engine::EngineLimit && service->reports.read(uint8_t(slot), report);
 }
-void packetProgramCommand(const char *input, char *reply, size_t capacity) {
+bool pollPacketBlock(uint32_t ticket, char *reply, size_t capacity) {
+  // The sender may immediately commit or send the next block. Wait until
+  // the loader has reclaimed the task and can accept that request.
+  if (service && service->loader.busy()) return false;
+  if (service) return service->programs.pollBlock(ticket, reply, capacity);
+  snprintf(reply, capacity, "Error: packet controller unavailable");
+  return true;
+}
+void packetProgramCommand(const char *input, char *reply, size_t capacity, uint32_t &block) {
   if (!service) { snprintf(reply, capacity, "Error: packet controller unavailable"); return; }
   if (!strcmp(input, "api")) {
     snprintf(reply, capacity, "Packet ABI=1 report=1 slots=2 source=16384 chunk=48 runtimes=%s stages=255 caps=15",
@@ -118,7 +126,7 @@ void packetProgramCommand(const char *input, char *reply, size_t capacity) {
   } else if (!strcmp(input, "phy cancel")) {
     snprintf(reply, capacity, "%s", service->host.cancelPhy() ?
              "Pending packet PHY request cancelled" : "Error: no packet PHY request is pending");
-  } else service->programs.command(input, reply, capacity);
+  } else service->programs.command(input, reply, capacity, &block);
 }
 void stopPacketPrograms() { delete service; service = nullptr; }
 }

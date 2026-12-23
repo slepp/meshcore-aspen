@@ -1112,7 +1112,7 @@ uint32_t MastAdmin::lastTimestamp(const uint8_t key[32]) const {
   return timestamp;
 }
 bool MastAdmin::prepareTimestamp(TimestampWrite &update, const uint8_t key[32], uint32_t timestamp) {
-  if (!ready_ || timestampWriter_.busy() || !timestamp || timestamp <= lastTimestamp(key)) return false;
+  if (!ready_ || savingTimestamp() || !timestamp || timestamp <= lastTimestamp(key)) return false;
   if (compiledTrusted(key)) {
     memcpy(update.owner.peer.key, key, 32);
     update.owner.peer.timestamp = timestamp;
@@ -1147,31 +1147,38 @@ bool MastAdmin::TimestampWrite::write() {
          mastRecord("owner-replay", &actual, sizeof(actual), false, present) &&
          present && !memcmp(&owner, &actual, sizeof(owner));
 }
+void MastAdmin::applyTimestamp(const TimestampWrite &update, bool ok) {
+  if (!ok) {
+    ready_ = false;
+    strcpy(outcome_, update.owner.peer.timestamp ?
+        "Error: owner replay commit/readback unknown; restart before native administration" :
+        "Error: replay commit/readback unknown; restart before native administration");
+    Serial.println(outcome_);
+  } else if (update.owner.peer.timestamp) ownerReplay_ = update.owner;
+  else { replay_ = update.replay; extraReplay_ = update.extra; }
+}
 void MastAdmin::finishTimestamp(bool wait) {
   timestampWriter_.finish(wait, [&](const TimestampWrite &update, bool ok) {
-    if (!ok) {
-      ready_ = false;
-      strcpy(outcome_, update.owner.peer.timestamp ?
-          "Error: owner replay commit/readback unknown; restart before native administration" :
-          "Error: replay commit/readback unknown; restart before native administration");
-      Serial.println(outcome_);
-    } else if (update.owner.peer.timestamp) ownerReplay_ = update.owner;
-    else { replay_ = update.replay; extraReplay_ = update.extra; }
+    applyTimestamp(update, ok);
   });
 }
 uint32_t MastAdmin::startTimestamp(const uint8_t key[32], uint32_t timestamp) {
   TimestampWrite update{};
   if (!prepareTimestamp(update, key, timestamp)) return 0;
   auto *copy = allocateRoleStorage<TimestampWrite>("RF replay", update);
-  if (!timestampWriter_.start(copy)) return 0;
+  // If the task or its snapshot cannot be allocated, take the latency hit
+  // once. Never acknowledge a command without the same durable readback.
+  if (!timestampWriter_.start(copy)) applyTimestamp(update, update.write());
   if (!++timestampTicket_) ++timestampTicket_;
+  timestampClaimed_ = true;
   return timestampTicket_;
 }
 bool MastAdmin::pollTimestamp(uint32_t ticket, bool &accepted) {
   accepted = false;
-  if (!ticket || ticket != timestampTicket_) return true;
+  if (!ticket || ticket != timestampTicket_ || !timestampClaimed_) return true;
   finishTimestamp(false);
-  if (savingTimestamp()) return false;
+  if (timestampWriter_.busy()) return false;
+  timestampClaimed_ = false;
   accepted = ready_;
   return true;
 }
@@ -1302,6 +1309,7 @@ void MastAdmin::stop() {
   if (activeAdmin == this) activeAdmin = nullptr;
   finishTimestamp(true);
   timestampTicket_ = 0;
+  timestampClaimed_ = false;
   source_.stop();
 }
 void MastAdmin::passwordCommand(const char *argument, Reply &reply, Transport transport) {
@@ -1656,6 +1664,9 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
                        !strcmp(kind, "data") ? "data" :
                        window && !strcmp(kind, "room") ? "cloudroom config" : nullptr;
   if (!prefix) { strcpy(reply.text, "Error: unsupported block destination"); return; }
+  if (!strncmp(kind, "packet", 6) && size > TransferBytes - base % TransferCells * TransferCell) {
+    strcpy(reply.text, "Error: packet transfer crosses a block boundary"); return;
+  }
   unsigned expanded = 0;
   if (window && text[end]) {
     int consumed = 0;
@@ -1734,6 +1745,11 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
 bool MastAdmin::pollBlock(Reply &reply) {
   // The native transport has already prepended its correlation tag.
   const size_t prefix = strlen(reply.text);
+#if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT
+  if (reply.packetBlock) {
+    if (!pollPacketBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
+  } else
+#endif
   if (!source_.pollBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
   reply.block = 0;
   return true;
@@ -1812,7 +1828,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
     }
 #if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT
     packetProgramCommand(!strcmp(input, "help packet") ? "help" : input[6] ? input + 7 : "",
-                         reply.text, std::min(replyCapacity, sizeof(reply.text)));
+                         reply.text, std::min(replyCapacity, sizeof(reply.text)), reply.block);
+    reply.packetBlock = reply.block != 0;
 #else
     strcpy(reply.text, "Error: packet program controller unavailable on this target");
 #endif
@@ -1965,8 +1982,9 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
     commandBotService().admissionStatus(reply.text, sizeof(reply.text));
   } else if (!strcmp(command, "bot contacts flush")) {
     auto &bot = commandBotService();
+    const bool saved = bot.flushLearnedState();
     if (bot.learnedClockWait()) strcpy(reply.text, "Learned contacts wait for trusted UTC; not saved; dirty=1");
-    else strcpy(reply.text, bot.flushLearnedState() ?
+    else strcpy(reply.text, saved ?
                 "Saved learned contacts; dirty=0" :
                 "Error: learned contacts checkpoint failed; dirty=1; inspect bot contacts");
   } else if (!strcmp(command, "bot contacts")) {
@@ -2282,7 +2300,7 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
                unsigned(slot), key, static_cast<unsigned long>(peer.timestamp), trusted(peer.key));
     }
   } else if (!strncmp(command, "auth forget ", 12)) {
-    if (timestampWriter_.busy()) {
+    if (savingTimestamp()) {
       strcpy(reply.text, "Error: RF replay save in progress; retry auth forget"); return;
     }
     uint8_t key[32];

@@ -352,6 +352,23 @@ const char *MastSource::journalError(const Journal &journal) {
   return nullptr;
 }
 bool MastSource::begin() {
+  // Earlier versions kept incomplete transfers in separate scratch files.
+  // None of these names can be an active or rollback slot.
+  if (!wasmRuntime_) {
+    static const char *const obsolete[] = {
+      "/command-bot/upload.lua", "/command-bot/wupload.lua",
+#if defined(NRF52_PLATFORM)
+      "/command-bot/packet-0-3", "/command-bot/packet-1-3",
+#elif defined(MESHCORE_HOST_BOT_SOURCE) && MESHCORE_HOST_BOT_SOURCE
+      "/command-bot/packet-0.stage", "/command-bot/packet-1.stage",
+#else
+      "/packet-0.stage", "/packet-1.stage", "/cloudroom.stage",
+#endif
+    };
+    for (const auto *path : obsolete)
+      if (SPIFFS.exists(path) && !SPIFFS.remove(path))
+        Serial.printf("Could not remove obsolete transfer file %s\n", path);
+  }
 #if ONCHIP_BOT_WASM
   if (!wasmRuntime_ && !wasmSource_) {
     wasmSource_ = new (std::nothrow) MastSource(true);

@@ -1661,6 +1661,10 @@ static void block_progress() {
   puts("PASS full-size source: page groups, durable resume, verified activation without file writes");
 }
 static void interrupted_upload() {
+  const char *obsolete[] = {"/command-bot/upload.lua", "/command-bot/wupload.lua",
+                            "/packet-0.stage", "/packet-1.stage", "/cloudroom.stage"};
+  for (auto path : obsolete) filesystem_test::files[path] = {1, 2};
+  filesystem_test::files["/packet-0-0.bin"] = {42};
   const std::string source = "module('stored',function() return {text='resumed'} end) "
       "function custom() reply(require('stored').text) end command('custom','','Resumed')" + std::string(90, ' ');
   uint8_t digest[32];
@@ -1674,6 +1678,8 @@ static void interrupted_upload() {
   };
   {
     BetaFixture f;
+    for (auto path : obsolete) assert(!filesystem_test::files.count(path));
+    assert(filesystem_test::files.at("/packet-0-0.bin") == Bytes{42});
     assert(f.action("source api") == "API named-commands-v1 lua=5.5.1 commands=" + std::to_string(BotCommandLimit) +
         " arguments=4 source-bytes=" + std::to_string(BotLuaSourceLimit) + " runtime=shared-v1 jobs=" +
         std::to_string(BotJobLimit) + " kv=2 sleep=1 mesh=dm,wait,trace,advert rpc=1");
@@ -1833,9 +1839,11 @@ static void interrupted_upload() {
     slow.readDelay = 2000;
     assert(server.routes.at("/admin/command").handler(&slow) == ESP_OK);
     assert(slow.status == "400 Bad Request");
-    const auto execute = [&](const char *text, bool failSend = false, unsigned dispatchDelay = 0) {
+    const auto execute = [&](const char *text, bool failSend = false, unsigned dispatchDelay = 0,
+                             unsigned readDelay = 0) {
       httpd_req_t r;
       r.body = text; r.content_len = r.body.size();
+      if (readDelay) { r.readLimit = 512; r.readDelay = readDelay; }
       r.headers["X-Mast-Session"] = token; r.failSend = failSend;
       r.headers["Host"] = "mast.test";
       std::atomic<bool> done{false};
@@ -1988,7 +1996,9 @@ static void interrupted_upload() {
       assert(execute(("source begin " + id + " 3072 " + hash).c_str()).response == "ACK " + id + " next=0");
       auto block = "bulk lua " + id + " 0 3072 " + hash + " " + encode(bytes, large.size());
       auto damaged = block; damaged.back() = '1';
-      assert(execute(damaged.c_str()).response == "RESEND " + id);
+      assert(execute(damaged.c_str(), false, 0, 250).response == "RESEND " + id);
+      const auto stalled = execute(block.c_str(), false, 0, 2000);
+      assert(stalled.status == "400 Bad Request" && stalled.response.find("transfer block") != std::string::npos);
       assert(execute(("bulk room " + block.substr(9)).c_str()).response.find("Error:") == 0);
       // Admission must stay exclusive until the dispatch loop consumes
       // the writer result. A failed journal cannot advance the cursor.
@@ -3122,7 +3132,21 @@ static void bot_facing_owner_admin() {
   assert(command(outsider, "!admin role name management Unauthorized").find("not granted") != std::string::npos);
   assert(command(outsider, "!admin role advert management zerohop").find("not granted") != std::string::npos);
   assert(f.action(("trust " + encode(owner.self_id.pub_key, 32)).c_str()).find("Saved") == 0);
-  assert(command(owner, "!admin bot status").find("bot applied=1") == 0);
+  {
+    auto &admin = f.management.admin();
+    const auto prior = admin.startTimestamp(owner.self_id.pub_key, 1);
+    assert(prior);
+    timeMs += 61000; f.radio.sent.clear();
+    const auto wire = owner.command(f.bot.publicKey(), "!admin bot status", 3, {0x31, 0x32, 0x33});
+    f.mux.received(wire.data(), wire.size(), -91, 6); f.step(25);
+    assert(owner.replies(f.bot.publicKey(), f.radio).empty());
+    bool accepted = false;
+    assert(admin.pollTimestamp(prior, accepted) && accepted);
+    f.step();
+    const auto replies = owner.replies(f.bot.publicKey(), f.radio);
+    assert(replies.size() == 1 && replies[0].find("bot applied=1") == 0);
+    assert(!admin.savingTimestamp());
+  }
   const auto grants = identity_test::durable;
   assert(command(owner, "!admin bot discovery on").find("Saved and applied") == 0);
   assert(f.action("bot discovery").find("saved=1 live=1") != std::string::npos);
@@ -3445,18 +3469,31 @@ struct MastReplayStorageTest {
       assert(ticket);
       assert(restarted.lastTimestamp(key) == 2000);
       assert(!restarted.startTimestamp(key, 2002));
+      restarted.finishTimestamp(false);
+      assert(restarted.savingTimestamp() && !restarted.startTimestamp(key, 2002));
       bool accepted = false;
       assert(restarted.pollTimestamp(ticket, accepted) && accepted);
       assert(restarted.lastTimestamp(key) == 2001);
+      assert(restarted.pollTimestamp(ticket, accepted) && !accepted);
+      psram_test::failAfter = 0;
+      const auto fallback = restarted.startTimestamp(key, 2002);
+      psram_test::failAfter = -1;
+      assert(fallback && restarted.pollTimestamp(fallback, accepted) && accepted);
+      assert(restarted.lastTimestamp(key) == 2002);
+      const auto cancelled = restarted.startTimestamp(key, 2003);
+      assert(cancelled);
+      restarted.abandonTimestamp(cancelled);
+      restarted.finishTimestamp(false);
+      assert(!restarted.savingTimestamp() && restarted.lastTimestamp(key) == 2003);
       filesystem_test::writeLimit = 1;
-      const auto failedTicket = restarted.startTimestamp(key, 2002);
+      const auto failedTicket = restarted.startTimestamp(key, 2004);
       assert(failedTicket && failedTicket != ticket);
       assert(restarted.pollTimestamp(ticket, accepted) && !accepted);
       assert(restarted.pollTimestamp(failedTicket, accepted) && !accepted && !restarted.ready());
-      assert(!restarted.startTimestamp(key, 2003));
+      assert(!restarted.startTimestamp(key, 2005));
       clear();
       MastAdmin recovered;
-      assert(recovered.loadReplay()); expect(recovered, 2001);
+      assert(recovered.loadReplay()); expect(recovered, 2003);
     }
     clear();
     identity_test::durable = baseline; filesystem_test::files = files;

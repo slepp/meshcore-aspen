@@ -37,7 +37,7 @@ public:
   void finish(Adverts &pending, unsigned long &deadline, bool wait) {
     writer_.finish(wait, [&](const Snapshot &snapshot, bool ok) {
       if (ok) pending.acknowledge(snapshot.adverts);
-      else if (!deadline) deadline = millis() + ContactRefresh::NormalMs;
+      else ContactRefresh::schedule(deadline, millis(), false);
     });
   }
 

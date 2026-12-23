@@ -116,14 +116,17 @@ bool origin(httpd_req_t *request) {
 bool body(httpd_req_t *request, char *text, size_t capacity) {
   if (!request->content_len || request->content_len >= capacity) return false;
   const uint32_t started = millis();
+  const uint32_t limit = capacity == sizeof(BulkBody) ? 10000 : 2000;
+  uint32_t progress = started;
   size_t n = 0;
   while (n < request->content_len) {
-    if (uint32_t(millis() - started) >= 2000) return false;
     const int got = httpd_req_recv(request, text + n, request->content_len - n);
-    if (got <= 0) return false;
+    const uint32_t now = millis();
+    if (got <= 0 || now - progress >= 2000 || now - started >= limit) return false;
+    progress = now;
     n += got;
   }
-  if (memchr(text, 0, n) || uint32_t(millis() - started) >= 2000) return false;
+  if (memchr(text, 0, n)) return false;
   text[n] = 0;
   return true;
 }
@@ -187,13 +190,17 @@ esp_err_t execute(httpd_req_t *request) {
     ~Body() { releaseRoleStorage(large); }
   } storage;
   char small[sizeof(command)];
+  if (request->content_len >= sizeof(BulkBody))
+    return error(request, "413 Payload Too Large", "Transfer exceeds the maximum block size");
   if (request->content_len >= sizeof(small) && request->content_len < sizeof(BulkBody)) {
     storage.large = allocateRoleStorage<BulkBody>("HTTP transfer");
     if (!storage.large) return error(request, "503 Service Unavailable", "Transfer memory unavailable");
   }
   char *input = storage.large ? storage.large->text : small;
-  if (!body(request, input, storage.large ? sizeof(BulkBody) : sizeof(small)) ||
-      (storage.large && strncmp(input, "bulk ", 5)))
+  if (!body(request, input, storage.large ? sizeof(BulkBody) : sizeof(small)))
+    return error(request, "400 Bad Request", storage.large ?
+        "Incomplete or invalid transfer block. Retry the block." : "Expected 1..162 bytes of CLI text");
+  if (storage.large && strncmp(input, "bulk ", 5))
     return error(request, "400 Bad Request", "Expected 1..162 bytes of CLI text");
   const auto verb = [&](const char *prefix) {
     const size_t length = strlen(prefix);

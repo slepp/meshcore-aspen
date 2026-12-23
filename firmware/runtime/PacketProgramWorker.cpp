@@ -44,6 +44,7 @@ struct PacketProgramWorker::Impl {
   PacketProgramStore &store;
   Factory factory;
   Request request;
+  TransferBlock block;
   Result result;
   PacketProgram *retired = nullptr;
 #ifdef ARDUINO_ARCH_ESP32
@@ -65,6 +66,11 @@ struct PacketProgramWorker::Impl {
     if (r.slot >= packet_engine::EngineLimit || r.file >= PacketProgramEmpty || !size || size > PacketProgramSourceLimit ||
         unsigned(r.source.runtime) > unsigned(PacketProgramRuntime::Wasm)) {
       fail("packet loader request invalid"); return;
+    }
+    if (r.bytes) {
+      result.ok = store.writeBlock(r.slot, r.file, r.offset, r.bytes, size);
+      block.clear();
+      return;
     }
     size_t actual;
     if (!store.length(r.slot, r.file, actual) || actual != size) {
@@ -139,10 +145,18 @@ bool PacketProgramWorker::submit(const Request &request) {
   // Idle: any earlier task has already cleared `live` and made its last
   // access to the shared state.
   impl_->request = request;
+  if (request.bytes) {
+    if (!request.source.size || request.source.size > TransferBytes ||
+        request.offset > PacketProgramSourceLimit - request.source.size ||
+        !impl_->block.acquire(0)) return false;
+    memcpy(impl_->block.bytes.get(), request.bytes, request.source.size);
+    impl_->request.bytes = impl_->block.bytes.get();
+  }
   impl_->live.store(true, std::memory_order_release);
   impl_->state.store(Impl::Pending, std::memory_order_release);
 #ifdef ARDUINO_ARCH_ESP32
-  if (xTaskCreate(Impl::entry, "mesh-packet-load", 16384, impl_, 1, &impl_->task) != pdPASS) {
+  if (xTaskCreate(Impl::entry, "mesh-packet-load", request.bytes ? 6144 : 16384, impl_, 1, &impl_->task) != pdPASS) {
+    impl_->block.clear();
     impl_->live.store(false, std::memory_order_release);
     impl_->state.store(Impl::Idle, std::memory_order_release);
     return false;

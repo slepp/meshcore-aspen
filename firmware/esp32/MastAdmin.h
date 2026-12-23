@@ -23,6 +23,7 @@ public:
   struct Reply {
     char text[TextLimit + 1]{};
     uint32_t ticket = 0, block = 0;
+    bool packetBlock = false;
   };
   struct WifiCredentials {
     char ssid[33]{}, password[65]{};
@@ -55,7 +56,10 @@ public:
   // RF requests wait for durable admission before creating a session or executing.
   uint32_t startTimestamp(const uint8_t key[32], uint32_t timestamp);
   bool pollTimestamp(uint32_t ticket, bool &accepted);
-  bool savingTimestamp() const { return timestampWriter_.busy(); }
+  bool savingTimestamp() const { return timestampClaimed_ || timestampWriter_.busy(); }
+  void abandonTimestamp(uint32_t ticket) {
+    if (ticket == timestampTicket_) timestampClaimed_ = false;
+  }
   uint32_t lastTimestamp(const uint8_t key[32]) const;
   static bool passwordMatches(const char *password);
   const char *outcome() const { return outcome_; }
@@ -88,6 +92,8 @@ private:
   CheckpointTask<TimestampWrite> timestampWriter_;
   bool prepareTimestamp(TimestampWrite &next, const uint8_t key[32], uint32_t timestamp);
   uint32_t timestampTicket_ = 0;
+  bool timestampClaimed_ = false;
+  void applyTimestamp(const TimestampWrite &update, bool ok);
   void finishTimestamp(bool wait);
   struct ACL {
     uint32_t version = 1;

@@ -63,6 +63,11 @@ struct Store final : PacketProgramStore {
     std::lock_guard<std::mutex> guard(lock); size = files[slot][file].size(); return true;
   }
   bool writeBlock(uint8_t slot, uint8_t file, size_t offset, const uint8_t *bytes, size_t size) override {
+    if (gate.load()) {
+      waiting = true;
+      while (gate.load()) std::this_thread::yield();
+      waiting = false;
+    }
     std::lock_guard<std::mutex> guard(lock);
     if (writeFails) return false;
     ++writes;
@@ -180,8 +185,8 @@ static void isolated_load_and_failures() {
   Store store; Harness h(store);
   h.install(0, "A"); h.command("0 enable on");
   const auto original = h.command("0 hash");
-  gate = true;
   const auto id = h.stage(0, "G");
+  gate = true;
   h.command("0 commit " + id);
   for (unsigned i = 0; i < 1000 && !waiting; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   assert(waiting && h.run() == 'A');
@@ -266,6 +271,35 @@ static void bad_upload_and_slot_write() {
   assert(wrong.rfind("Error:", 0) == 0);
   assert(h.command("0 budget 1 42949672960 100 0").rfind("Error:", 0) == 0);
 }
+static void asynchronous_block() {
+  Store store; Harness h(store);
+  h.install(0, "A"); h.command("0 enable on");
+  uint8_t hash[32]; store.digest(reinterpret_cast<const uint8_t *>("B"), 1, hash);
+  const auto id = hex(hash, 8);
+  const auto chunk = "0 chunk " + id + " 0 42";
+  h.command("0 begin " + id + " lua 1 " + hex(hash, 32));
+  uint32_t ticket = 0;
+  char reply[163]{};
+  for (bool fail : {true, false}) {
+    store.writeFails = fail;
+    gate = true;
+    h.programs.command(chunk.c_str(), reply, sizeof(reply), &ticket);
+    assert(ticket && !reply[0]);
+    for (int i = 0; i < 1000 && !waiting; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(waiting);
+    h.programs.service();
+    assert(h.run() == 'A' && !h.programs.pollBlock(ticket, reply, sizeof(reply)));
+    assert(h.command("0 cancel " + id).find("busy") != std::string::npos);
+    gate = false;
+    h.settle();
+    assert(h.programs.pollBlock(ticket, reply, sizeof(reply)));
+    if (fail) assert(strstr(reply, "Error: packet block"));
+    else assert(!strcmp(reply, "Packet chunk saved received=1"));
+  }
+  assert(h.run() == 'A');
+  h.command("0 commit " + id); h.settle();
+  assert(h.run() == 'B');
+}
 static void boot_source_corruption() {
   Store store;
   {
@@ -327,6 +361,7 @@ int main(int argc, char **argv) {
   isolated_load_and_failures();
   fault_and_journal_recovery();
   bad_upload_and_slot_write();
+  asynchronous_block();
   boot_source_corruption();
   assert(alive == 0);
 #if MESHCORE_ONCHIP_BOT

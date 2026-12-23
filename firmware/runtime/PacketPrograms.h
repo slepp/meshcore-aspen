@@ -43,6 +43,9 @@ public:
   struct Request {
     uint8_t slot = 0, file = 0;
     PacketProgramSource source;
+    // For a block write, submit copies source.size bytes before returning.
+    const uint8_t *bytes = nullptr;
+    uint32_t offset = 0;
   };
   struct Result {
     bool ok = false;
@@ -78,6 +81,8 @@ class PacketPrograms {
   PacketProgramStore &store_;
   PacketProgramLoader &loader_;
   bool attached_ = false, pending_ = false, bootJob_ = false;
+  bool writing_ = false;
+  uint32_t blockTicket_ = 0, written_ = 0;
   uint8_t pendingSlot_ = 0;
   PacketProgramRecord candidate_;
   static const char *name(uint8_t);
@@ -95,6 +100,7 @@ public:
   bool begin();
   void service();
   uint32_t uploadWaitMs() const;
-  void command(const char *, char *, size_t);
+  void command(const char *, char *, size_t, uint32_t *block = nullptr);
+  bool pollBlock(uint32_t ticket, char *reply, size_t capacity) const;
 };
 } // namespace onchip

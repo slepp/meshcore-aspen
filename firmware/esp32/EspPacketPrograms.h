@@ -6,7 +6,8 @@ class WifiKissMultiplexer;
 namespace onchip {
 bool beginPacketPrograms(WifiKissMultiplexer &);
 void servicePacketPrograms();
-void packetProgramCommand(const char *, char *, size_t);
+void packetProgramCommand(const char *, char *, size_t, uint32_t &);
+bool pollPacketBlock(uint32_t, char *, size_t);
 bool packetProgramReport(unsigned slot, mp_report &);
 void stopPacketPrograms();
 }

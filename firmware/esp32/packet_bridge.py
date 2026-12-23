@@ -122,6 +122,7 @@ void Dispatcher::checkSend() {""")
 
 
 def mesh_header(text):
+    text = replace(text, "protected:", "protected:\n  Packet* importingAdvert = nullptr;")
     text = replace(text, "#include <Dispatcher.h>",
                    "#include <Dispatcher.h>\n#include <PacketEngineBridge.h>\n#define MESH_PACKET_ENGINE_API 1")
     text = replace(text, "  MeshTables* _tables;", """  MeshTables* _tables;
@@ -166,6 +167,11 @@ def stage_advert_checks(mesh):
         uint8_t* app_data = &pkt->payload[i];""", """        uint8_t* app_data = &pkt->payload[i];""")
     return replace(mesh, "          is_ok = id.verify(signature, message, msg_len);", guard + """
           const auto check = onchip::checkAdvert(message, msg_len, signature);
+          // An accepted companion import already owns a packet. Let
+          // BaseChatMesh retry it without using another receive slot.
+          if (pkt == importingAdvert && (check == onchip::AdvertChecks::Busy ||
+                                         check == onchip::AdvertChecks::Pending))
+            return ACTION_MANUAL_HOLD;
           if (check == onchip::AdvertChecks::Pending) {
             // The normal inbound queue owns this packet, including its path
             // and signal metadata. Keep space for other traffic during bursts.
@@ -287,13 +293,18 @@ def mesh_source(text):
 
 
 def chat_source(text):
-    # Imported contacts bypass Dispatcher::processRecvPacket. Once deferred,
-    # the inbound queue owns the packet and must never relay it over RF.
+    # Keep the one accepted import until verification completes. A second
+    # request must not overwrite it or leak its packet.
+    signature = "bool BaseChatMesh::importContact(const uint8_t src_buf[], uint8_t len) {"
+    text = replace(text, signature, signature + "\n  if (_pendingLoopback) return false;")
     text = replace(text, """    onRecvPacket(_pendingLoopback);  // loop-back, as if received over radio
     releasePacket(_pendingLoopback);   // undo the obtainNewPacket()""", """    _pendingLoopback->_localReflection = true;
     _pendingLoopback->_reflectionOrigin = true;
-    if (onRecvPacket(_pendingLoopback) != ACTION_MANUAL_HOLD)
-      releasePacket(_pendingLoopback);""")
+    importingAdvert = _pendingLoopback;
+    const auto action = onRecvPacket(_pendingLoopback);
+    importingAdvert = nullptr;
+    if (action == ACTION_MANUAL_HOLD) return;
+    releasePacket(_pendingLoopback);""")
     text = replace(text, "      mesh::Utils::sha256(ack_hash, 4, data, 5 + text_len, from.id.pub_key, PUB_KEY_SIZE);",
                    "      receivedTextAck(ack_hash, data, len, from.id.pub_key, &ack_hash[4]);")
     text = replace(text, "      ack_hash[4] = data[5 + text_len + 1];", "")

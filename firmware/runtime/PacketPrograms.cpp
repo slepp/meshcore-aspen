@@ -197,7 +197,7 @@ void PacketPrograms::service() {
   if (!attached_) return;
   for (uint8_t i = 0; i < packet_engine::EngineLimit; ++i) {
     auto &s = slots_[i];
-    s.upload.buffer.expire(uploadClock());
+    if (!writing_ || pendingSlot_ != i) s.upload.buffer.expire(uploadClock());
     if (!s.sealed && !s.bootPending && s.program && s.saved.enabled && !pipeline_.enabled(i)) {
       auto next = s.saved; next.enabled = 0;
       if (pending_ && pendingSlot_ == i) candidate_.enabled = 0;
@@ -209,6 +209,16 @@ void PacketPrograms::service() {
     if (!loader_.poll(result)) return;
     pending_ = false;
     auto &s = slots_[pendingSlot_];
+    if (writing_) {
+      writing_ = false;
+      if (result.ok) {
+        s.upload.received += s.upload.buffer.used;
+        s.upload.buffer.clear();
+        written_ = s.upload.received;
+      } else fail(pendingSlot_, "packet block write or verification failed; retry the block");
+      loader_.release(nullptr);
+      return;
+    }
     s.bootPending = false;
     if (!result.ok || !result.program) {
       fail(pendingSlot_, result.error[0] ? result.error : "packet loader returned no program", bootJob_);
@@ -234,7 +244,16 @@ void PacketPrograms::service() {
   for (uint8_t i = 0; i < packet_engine::EngineLimit; ++i)
     if (slots_[i].bootPending) { start(i, slots_[i].saved, true); return; }
 }
-void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
+bool PacketPrograms::pollBlock(uint32_t ticket, char *reply, size_t capacity) const {
+  if (!ticket || ticket != blockTicket_)
+    snprintf(reply, capacity, "Error: packet block receipt expired; resume with begin");
+  else if (writing_) return false;
+  else if (written_) snprintf(reply, capacity, "Packet chunk saved received=%u", unsigned(written_));
+  else snprintf(reply, capacity, "Error: packet block write or verification failed; retry the block");
+  return true;
+}
+void PacketPrograms::command(const char *input, char *reply, size_t capacity, uint32_t *block) {
+  if (block) *block = 0;
   if (!reply || !capacity) return;
   const auto respond = [&](const char *text) { snprintf(reply, capacity, "%s", text); };
   if (!attached_) { respond("Error: packet controller unavailable"); return; }
@@ -382,6 +401,17 @@ void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
         buffer.used += size;
       }
       if (buffer.used == TransferBytes || u.received + buffer.used == u.source.size) {
+        if (block) {
+          PacketProgramLoader::Request request;
+          request.slot = slot; request.file = u.file; request.offset = u.received;
+          request.bytes = buffer.bytes.get(); request.source.size = buffer.used;
+          if (!loader_.submit(request)) { respond("Error: packet writer unavailable; retry the block"); return; }
+          pending_ = writing_ = true; pendingSlot_ = slot; written_ = 0;
+          if (!++blockTicket_) ++blockTicket_;
+          *block = blockTicket_;
+          reply[0] = 0;
+          return;
+        }
         if (!store_.writeBlock(slot, u.file, u.received, buffer.bytes.get(), buffer.used)) {
           fail(slot, "packet block write or verification failed; retry the block"); respond(s.outcome); return;
         }

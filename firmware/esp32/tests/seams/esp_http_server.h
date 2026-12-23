@@ -15,6 +15,7 @@ struct httpd_req_t {
   std::map<std::string, std::string> headers, responseHeaders;
   bool failSend = false;
   unsigned readDelay = 0;
+  size_t readLimit = SIZE_MAX;
 };
 struct httpd_uri_t {
   const char *uri;
@@ -50,7 +51,7 @@ inline esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *r, const char *key, ch
 }
 inline int httpd_req_recv(httpd_req_t *r, char *out, size_t capacity) {
   if (r->readDelay) delay(r->readDelay);
-  const size_t size = std::min(capacity, r->body.size() - r->offset);
+  const size_t size = std::min({capacity, r->readLimit, r->body.size() - r->offset});
   if (!size) return 0;
   memcpy(out, r->body.data() + r->offset, size); r->offset += size;
   return size;

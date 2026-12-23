@@ -5,7 +5,9 @@
 #ifdef ONCHIP_CONTACT_RECOVERY_TEST
 namespace onchip {
 static unsigned deferredChecks = 0;
+static bool checksBusy = false;
 AdvertChecks::Result checkAdvert(const uint8_t *message, size_t size, const uint8_t *signature) {
+  if (checksBusy) return AdvertChecks::Busy;
   static AdvertChecks checks;
   const auto state = checks.request(message, size, signature, millis());
   if (state != AdvertChecks::Submitted) return state;
@@ -202,13 +204,17 @@ static void companion_checkpoint() {
     assert(appCommand({8, 'A', 'p', 'p'}) == Bytes({0}));
     assert(f.action("role name companion") == "Name: App");
 #ifdef ONCHIP_CONTACT_RECOVERY_TEST
-    // The direct contact-import loopback must leave the deferred packet in
-    // the inbound queue exactly once and make it available for export.
+    // The accepted import must survive verification backpressure. Reject
+    // the next request until the first packet is available for export.
     const auto imported = caller.advert();
     Bytes request{18};
     request.insert(request.end(), imported.begin(), imported.end());
     const unsigned checks = onchip::deferredChecks;
+    onchip::checksBusy = true;
     assert(appCommand(request) == Bytes({0}));
+    assert(appCommand(request).front() == 1);
+    assert(onchip::deferredChecks == checks);
+    onchip::checksBusy = false;
     f.step(10);
     assert(onchip::deferredChecks == checks + 1);
     unsigned index = 0;

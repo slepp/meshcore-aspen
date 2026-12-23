@@ -76,6 +76,22 @@ static void native_learned_state() {
     assert(f.command(peer, "!ping") == "Pong");
     f.bot.stop();
   }
+  // UTC may arrive after the last dispatch, just before a restart.
+  filesystem_test::files = checkpoint; timeMs = 1000; beginClocks();
+  {
+    Fixture f; f.start(); Peer visitor; f.learn(visitor);
+    assert(f.bot.learnedClockWait() && f.bot.flushLearnedState());
+    assert(filesystem_test::files == checkpoint);
+    clock(epoch + 400);
+    assert(f.bot.flushLearnedState() && !f.bot.learnedClockWait());
+    assert(contact_recovery_test::status(f).find("dirty=0") != std::string::npos);
+    f.bot.stop();
+  }
+  {
+    Fixture f; f.start();
+    assert(contact_recovery_test::status(f).find("Contacts=2/16 observed=0") == 0);
+    f.bot.stop();
+  }
   const auto restart = [&](uint32_t utc, const char *expected) {
     filesystem_test::files = checkpoint; timeMs = 1000; clock(utc);
     Fixture f; f.start();
@@ -116,6 +132,37 @@ static void native_learned_state() {
     mesh::Utils::sha256(snapshot->digest, 32, entry.second.data(), offsetof(BotLearnedState::Snapshot, digest));
   }
   restart(epoch + 350, "Contacts=0/16");
+  // A future receipt must not cause the same bad signature to be checked on every tick.
+  Peer current, future;
+  for (auto &entry : checkpoint) if (entry.first.find("/command-bot/learned-") == 0) {
+    auto *snapshot = reinterpret_cast<BotLearnedState::Snapshot *>(entry.second.data());
+    auto add = [&](unsigned index, Peer &sender, uint32_t accepted) {
+      auto &record = snapshot->entries[index];
+      const auto advert = sender.advert();
+      assert(advert.size() <= sizeof(record.advert));
+      memcpy(record.key, sender.self_id.pub_key, 32);
+      memcpy(record.advert, advert.data(), advert.size());
+      record.advertSize = advert.size();
+      record.acceptedUtc = accepted;
+    };
+    add(1, current, epoch);
+    add(2, future, epoch + 900);
+    mesh::Utils::sha256(snapshot->digest, 32, entry.second.data(), offsetof(BotLearnedState::Snapshot, digest));
+  }
+  filesystem_test::files = checkpoint; timeMs = 1000; beginClocks();
+  {
+    Fixture f; f.start(); clock(epoch + 350); f.step(1);
+    const auto first = contact_recovery_test::status(f);
+    f.step(10);
+    const auto waiting = contact_recovery_test::status(f);
+    assert(waiting.find("Contacts=1/16") == 0 && waiting.find("clock-wait=1") != std::string::npos);
+    assert(waiting.substr(waiting.find("bad-cache=")) == "bad-cache=1");
+    assert(first.find("Contacts=0/16") == 0);
+    clock(epoch + 901); f.step();
+    const auto ready = contact_recovery_test::status(f);
+    assert(ready.find("Contacts=2/16") == 0 && ready.find("clock-wait=0") != std::string::npos);
+    f.bot.stop();
+  }
   filesystem_test::files = initialFiles; identity_test::durable = initialRecords; beginClocks();
   puts("PASS learned contacts: 300s checkpoint, clean write suppression, encrypted DM after restart without companion/new advert, trusted UTC quarantine/rollback/expiry, PHY route fencing and signature revalidation");
 }
