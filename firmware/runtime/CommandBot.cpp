@@ -745,10 +745,17 @@ struct CommandBot::Core : mesh::Mesh {
         if (timestamp < contact.advert || (timestamp == contact.advert && contact.observed)) return;
         slot = &contact; break;
       }
-      if (!slot && (!contact.used || (!contactActive(contact) && repeaterIndex(contact.id.pub_key) < 0 &&
-                    (!contact.observed ||
-                     uint32_t(millis() - contact.heard) >= (BotLearnedState::FreshRouteSeconds * 1000)))))
+      if (!slot && !contact.used) slot = &contact;
+    }
+    // Only recycle a contact when no matching identity or unused slot exists.
+    if (!slot) {
+      for (auto &contact : contacts) {
+        if (contactActive(contact) || repeaterIndex(contact.id.pub_key) >= 0) continue;
+        if (contact.observed &&
+            uint32_t(millis() - contact.heard) < BotLearnedState::FreshRouteSeconds * 1000) continue;
         slot = &contact;
+        break;
+      }
     }
     // Any node can advertise a new identity, so a full table counts without taking the fault slot.
     if (!slot) { ++stats.rejected; return; }

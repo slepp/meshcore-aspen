@@ -24,6 +24,36 @@ static void native_learned_state() {
     f.step(100); assert(filesystem_test::files == checkpoint);
     f.bot.stop();
   }
+  // Keep an idle sender when a new advert can use an empty slot.
+  {
+    Fixture f; f.start();
+    Peer visitor;
+    peer.rtc.tick();
+    f.learn(peer);
+    for (unsigned i = 0; i < 6; ++i) {
+      Peer other; f.learn(other);
+    }
+    assert(contact_recovery_test::status(f).find("Contacts=7/16") == 0);
+    f.deliver(peer.pathReturn(owner, 1, {})); f.step();
+    timeMs += 86 * 60000; f.step();
+    assert(contact_recovery_test::status(f).find("Contacts=7/16 observed=7 routed=1") == 0);
+    f.learn(visitor);
+    const auto admitted = contact_recovery_test::status(f);
+    f.radio.sent.clear();
+    f.deliver(peer.command(owner, "!ping", 1, {}, false)); f.step(120);
+    bool ack = false;
+    for (const auto &wire : f.radio.sent) {
+      mesh::Packet packet;
+      assert(packet.readFrom(wire.data(), wire.size()));
+      if (packet.getPayloadType() == PAYLOAD_TYPE_ACK) ack = true;
+    }
+    const auto replies = peer.replies(owner, f.radio);
+    if (!ack || replies.empty())
+      fprintf(stderr, "After visitor advert: %s ACK=%d replies=%zu\n", admitted.c_str(), ack, replies.size());
+    assert(admitted.find("Contacts=8/16 observed=8 routed=1") == 0);
+    assert(ack && replies == std::vector<std::string>{"Pong"});
+    f.bot.stop();
+  }
   // Recreate the process with exactly the periodic checkpoint; no companion authority or new advert.
   filesystem_test::files = checkpoint; timeMs = 1000; clock(epoch + 350);
   {
