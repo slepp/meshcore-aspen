@@ -715,6 +715,7 @@ struct CommandBot::Core : mesh::Mesh {
     }
   }
   bool checkpointLearned(bool force = false) {
+    learned.finish(force);
     if (!learned.dirty || (!force && learned.wait(millis(), owner.deploymentBusy_))) return true;
     if (learnedPending) return !force; // Wait for UTC before replacing quarantined records.
     const auto profile = owner.radio_.configuration();

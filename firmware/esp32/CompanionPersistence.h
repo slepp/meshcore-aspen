@@ -35,6 +35,20 @@ public:
   void forget(const uint8_t *key) {
     for (auto &entry : entries_) if (entry.size && !memcmp(entry.key, key, 32)) entry.size = 0;
   }
+  template<class Store> bool writeTo(Store &store) const {
+    for (const auto &entry : entries_)
+      if (entry.size && !store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;
+    return true;
+  }
+  // A newer advert or a recycled slot must survive completion of an older save.
+  void acknowledge(const CompanionAdvertCache &saved) {
+    for (unsigned i = 0; i < Limit; ++i) {
+      auto &live = entries_[i];
+      const auto &copy = saved.entries_[i];
+      if (live.size && live.size == copy.size && !memcmp(live.key, copy.key, 32) &&
+          !memcmp(live.bytes, copy.bytes, live.size)) live.size = 0;
+    }
+  }
   template<class Store> bool flush(Store &store) {
     for (auto &entry : entries_) if (entry.size) {
       if (!store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;

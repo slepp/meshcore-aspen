@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Runtime.h"
+#include "AdvertChecks.h"
 #if MESHCORE_NODE_BACKUP
 #include "NodeBackup.h"
 #include "EspNodeBackup.h"
@@ -479,6 +480,12 @@ bool begin(WifiKissMultiplexer &mux, const mesh::Identity &bot_identity) {
   }
 #if defined(MESHCORE_PUBLIC_PROVISIONING) && MESHCORE_PUBLIC_PROVISIONING
   if (!initializePublicRuntimePreferences()) return false;
+#endif
+#ifdef ARDUINO_ARCH_ESP32
+  if (!beginAdvertChecks()) {
+    Serial.println("Advert verification task unavailable");
+    return false;
+  }
 #endif
   reloadAutomaticAdverts();
   if (!loadServiceName(NamedService::Kiss, botStatus.name)) return false;

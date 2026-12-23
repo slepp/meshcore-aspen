@@ -202,6 +202,12 @@ Each read starts a new interval for all clients. Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.
 
+To isolate the transfer, read `stats loop` after the RF login and `bulk reserve`,
+then again after the last block and before activation. Login and replay-state
+writes can extend the setup interval. Use a second client to send traces
+through the repeater while testing. Trace times include radio queues, airtime
+and contention on the channel.
+
 ## Administrator workflow
 
 ### CLI prerequisites
@@ -324,6 +330,16 @@ Run `bot contacts` to inspect the 16-slot contact table and the recovered and
 rejected counts. The lookup rechecks the complete public key and native advert
 signature; it does not transmit the saved advert or write another contact cache.
 Recovery scans are limited to one per second and 16 matching candidates.
+
+Aspen shares a signature check across roles that receive the same signed
+advert. Each role keeps its own path and signal data. During bursts the
+node can drop adverts to keep packet space available for other traffic.
+
+The companion and bot save contact changes in the background after five
+minutes. Changes that arrive during a save go into the next one. Run
+`state save` before disconnecting power to include recent changes and check
+`job` for completion. In `bot contacts`, `writes` counts successful bot saves
+and `save-ms` measures the last save, including time while dispatch continued.
 
 Recovered contacts have no bot-specific route or RF observation. `!neighbors`
 continues to list received signed adverts, not restored contact knowledge.

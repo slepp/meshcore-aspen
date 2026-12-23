@@ -141,6 +141,7 @@ class BuildIsolation(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
 
     def test_prepare_preserves_private_config_and_stages_blank_filesystem(self):
+        upstream = Path(os.environ.get("UPSTREAM", ROOT / ".tmp/onchip-upstream")).resolve()
         with tempfile.TemporaryDirectory(prefix="onchip-private-", dir=ROOT / ".tmp") as directory:
             build = Path(directory)
             build.chmod(0o755)
@@ -149,7 +150,7 @@ class BuildIsolation(unittest.TestCase):
             config.chmod(0o600)
             result = subprocess.run(
                 ["make", "-C", str(ONCHIP), "prepare", f"BUILD={build}",
-                 f"UPSTREAM={ROOT / '.tmp/onchip-upstream'}", "CONFIG="],
+                 f"UPSTREAM={upstream}", "CONFIG="],
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -159,7 +160,7 @@ class BuildIsolation(unittest.TestCase):
             self.assertEqual((build / "onchip-data/onchip-layout").read_text(),
                              "meshcore-onchip-fs-v1\n")
             revision = subprocess.check_output(
-                ["git", "-C", str(ROOT / ".tmp/onchip-upstream"), "rev-parse", "HEAD"],
+                ["git", "-C", str(upstream), "rev-parse", "HEAD"],
                 text=True).strip()[:12]
             clock = (build / "examples/kiss_modem/onchip/BuildClock.h").read_text()
             self.assertIn(f'#define ONCHIP_NATIVE_REVISION "{revision}"', clock)
@@ -180,7 +181,7 @@ class BuildIsolation(unittest.TestCase):
                     (native / f"{unit}.cpp").read_bytes(),
                     (ROOT / f"firmware/runtime/{unit}.cpp").read_bytes(),
                 )
-            for unit in ("MastAdmin", "Management"):
+            for unit in ("MastAdmin", "Management", "AdvertChecks"):
                 for suffix in ("h", "cpp"):
                     self.assertEqual(
                         (native / f"{unit}.{suffix}").read_bytes(),
@@ -188,7 +189,7 @@ class BuildIsolation(unittest.TestCase):
                     )
             obsolete = native / "OnchipStatsFormatHelper.h"
             obsolete.write_text("stale generated header\n")
-            prepare.generate(ROOT / ".tmp/onchip-upstream", build)
+            prepare.generate(upstream, build)
             self.assertFalse(obsolete.exists())
 
     def test_provisioning_requires_explicit_erasure_confirmation(self):

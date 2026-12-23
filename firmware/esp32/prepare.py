@@ -451,6 +451,7 @@ bool {cls}::onchipAdvertise(bool zeroHop) {{
                     text = text[:start] + commands + text[end:]
                     text += """
 bool OnchipCompanion::onchipFlush() {
+  checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);
   if (!savePrefsChecked()) return onchip::companionFlushFailed("companion preferences");
   if (!pending_adverts.flush(*_store)) return onchip::companionFlushFailed("companion advert blob");
   if (!_store->saveContacts(this, save_filter)) return onchip::companionFlushFailed("companion contact metadata");
@@ -493,7 +494,8 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = text.replace("radio_driver", f"onchip::{role}Radio()")
                 text = text.replace("rtc_clock", f"onchip::{role}Clock()")
             if role == "companion" and path.name == "MyMesh.h":
-                text = '#include "CompanionPersistence.h"\n' + text
+                text = replace_once(text, '#include "DataStore.h"',
+                                    '#include "DataStore.h"\n#include "CompanionCheckpoint.h"')
                 text = replace_once(text, "    return _store->getBlobByKey(key, key_len, dest_buf);",
                                     "    return pending_adverts.get(*_store, key, key_len, dest_buf);")
                 text = replace_once(text, "    return _store->putBlobByKey(key, key_len, src_buf, len);",
@@ -502,19 +504,24 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = replace_once(text, "  unsigned long dirty_contacts_expiry;",
                                     "  unsigned long dirty_contacts_expiry;\n"
                                     "  onchip::CompanionAdvertCache<MAX_CONTACTS> pending_adverts;\n"
+                                    "  onchip::CompanionCheckpoint<MAX_CONTACTS> checkpoint;\n"
                                     "  void onchipDirtyContacts() { if (!dirty_contacts_expiry) dirty_contacts_expiry = millis() + 300000; }")
                 text = replace_once(text, "  void saveContacts();", "  bool saveContacts();")
             if role == "companion" and path.name == "MyMesh.cpp":
                 text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",
                                     "onchipDirtyContacts();")
                 text = text.replace("_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);",
-                                    "pending_adverts.forget(pub_key); _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);")
+                                    "checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);\n"
+                                    "    pending_adverts.forget(pub_key); _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);")
                 text = replace_once(text, "void OnchipCompanion::saveContacts() {\n  _store->saveContacts(this, save_filter);\n}",
                                     "bool OnchipCompanion::saveContacts() {\n"
+                                    "  checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);\n"
                                     "  if (!pending_adverts.flush(*_store) || !_store->saveContacts(this, save_filter)) return false;\n"
                                     "  dirty_contacts_expiry = 0; return true;\n}")
-                text = replace_once(text, "    saveContacts();\n    dirty_contacts_expiry = 0;",
-                                    "    if (!saveContacts()) dirty_contacts_expiry = millis() + 300000;")
+                text = replace_once(text, """  if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
+    saveContacts();
+    dirty_contacts_expiry = 0;
+  }""", "  checkpoint.poll(*this, pending_adverts, dirty_contacts_expiry, save_filter);")
             if role == "companion" and path.name == "DataStore.cpp":
                 text = body(text, "bool DataStore::formatFileSystem()", "  return false;")
                 text = body(text, "bool DataStore::savePrefs(",

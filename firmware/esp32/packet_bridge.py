@@ -157,7 +157,32 @@ def mesh_header(text):
   void begin();""")
 
 
+def stage_advert_checks(mesh):
+    # The board fixture drives the same queue with a deterministic worker.
+    guard = ("#if (defined(ARDUINO_ARCH_ESP32) && defined(MESHCORE_ONCHIP)) "
+             "|| defined(ONCHIP_CONTACT_RECOVERY_TEST)")
+    mesh = replace(mesh, '#include "Mesh.h"', f'#include "Mesh.h"\n{guard}\n#include "AdvertChecks.h"\n#endif')
+    mesh = replace(mesh, """        _tables->markSeen(pkt);
+        uint8_t* app_data = &pkt->payload[i];""", """        uint8_t* app_data = &pkt->payload[i];""")
+    return replace(mesh, "          is_ok = id.verify(signature, message, msg_len);", guard + """
+          const auto check = onchip::checkAdvert(message, msg_len, signature);
+          if (check == onchip::AdvertChecks::Pending) {
+            // The normal inbound queue owns this packet, including its path
+            // and signal metadata. Keep space for other traffic during bursts.
+            if (_mgr->getFreeCount() < 2) return ACTION_RELEASE;
+            _mgr->queueInbound(pkt, futureMillis(10));
+            return ACTION_MANUAL_HOLD;
+          }
+          if (check == onchip::AdvertChecks::Busy) return ACTION_RELEASE;
+          is_ok = check == onchip::AdvertChecks::Valid;
+#else
+          is_ok = id.verify(signature, message, msg_len);
+#endif
+          _tables->markSeen(pkt);""")
+
+
 def mesh_source(text):
+    text = stage_advert_checks(text)
     text = replace(text, "        sendPacket(a1, 0, delay_millis);",
                    "        a1->_rssi = packet->_rssi;\n"
                    "        a1->_snr = packet->_snr;\n"
@@ -262,6 +287,13 @@ def mesh_source(text):
 
 
 def chat_source(text):
+    # Imported contacts bypass Dispatcher::processRecvPacket. Once deferred,
+    # the inbound queue owns the packet and must never relay it over RF.
+    text = replace(text, """    onRecvPacket(_pendingLoopback);  // loop-back, as if received over radio
+    releasePacket(_pendingLoopback);   // undo the obtainNewPacket()""", """    _pendingLoopback->_localReflection = true;
+    _pendingLoopback->_reflectionOrigin = true;
+    if (onRecvPacket(_pendingLoopback) != ACTION_MANUAL_HOLD)
+      releasePacket(_pendingLoopback);""")
     text = replace(text, "      mesh::Utils::sha256(ack_hash, 4, data, 5 + text_len, from.id.pub_key, PUB_KEY_SIZE);",
                    "      receivedTextAck(ack_hash, data, len, from.id.pub_key, &ack_hash[4]);")
     text = replace(text, "      ack_hash[4] = data[5 + text_len + 1];", "")
