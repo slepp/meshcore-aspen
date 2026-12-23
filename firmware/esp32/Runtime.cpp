@@ -57,6 +57,8 @@ static uint8_t *diagnosticQueueStorage;
 static TaskHandle_t diagnosticTask;
 static uint32_t samples, peakUs, gapUs, over10ms, over50ms;
 static uint32_t loopPeakUs = 0, loopGapPeakUs = 0, previousLoopStart = 0;
+static uint32_t slowLoops, stalledLoops, stepPeak[unsigned(DispatchStep::Count)];
+static uint32_t saveMs[3];
 #endif
 static Observer observer;
 static Management management;
@@ -349,6 +351,17 @@ bool diagnosticEvent(const char *message, DiagnosticSubsystem subsystem) {
 #endif
   return queueDiagnostic(message, false, true, subsystem);
 }
+#ifdef ARDUINO_ARCH_ESP32
+uint32_t measureStep(DispatchStep step, uint32_t start) {
+  const uint32_t end = micros();
+  auto &peak = stepPeak[unsigned(step)];
+  peak = std::max(peak, end - start);
+  return end;
+}
+void dispatchCounters(uint32_t &peak, uint32_t &gap, uint32_t &slow, uint32_t &stalled) {
+  peak = loopPeakUs; gap = loopGapPeakUs; slow = slowLoops; stalled = stalledLoops;
+}
+#endif
 void diagnosticLoopSample(uint32_t started, uint32_t finished) {
 #ifdef ARDUINO_ARCH_ESP32
   peakUs = std::max(peakUs, uint32_t(finished - started));
@@ -357,7 +370,8 @@ void diagnosticLoopSample(uint32_t started, uint32_t finished) {
     const uint32_t gap = started - previousLoopStart;
     ++samples;
     if (gap >= 10000) ++over10ms;
-    if (gap >= 50000) ++over50ms;
+    if (gap >= 50000) { ++over50ms; ++slowLoops; }
+    if (gap >= 250000) ++stalledLoops;
     gapUs = std::max(gapUs, gap);
     loopGapPeakUs = std::max(loopGapPeakUs, gap);
   }
@@ -373,6 +387,11 @@ bool diagnosticsCommand(const char *command, char *reply, size_t capacity) {
     snprintf(reply, capacity, "since_read loops=%u peak_us=%u gap_us=%u gaps_ge_10ms=%u gaps_ge_50ms=%u",
              samples, peakUs, gapUs, over10ms, over50ms);
     samples = peakUs = gapUs = over10ms = over50ms = 0;
+  } else if (!strcmp(command, "stats work")) {
+    snprintf(reply, capacity, "peak_us input=%u mgmt=%u roles=%u room=%u bot=%u radio=%u maint=%u save_ms=%u/%u/%u",
+             stepPeak[0], stepPeak[1], stepPeak[2], stepPeak[3], stepPeak[4], stepPeak[5], stepPeak[6],
+             saveMs[0], saveMs[1], saveMs[2]);
+    memset(stepPeak, 0, sizeof(stepPeak));
 #endif
   } else if (!strcmp(command, "stats system")) {
 #ifdef ARDUINO_ARCH_ESP32
@@ -715,17 +734,39 @@ bool runtimeFlushFailed(const char *affected) {
   if (!flushError[0]) snprintf(flushError, sizeof(flushError), "%s", affected);
   return false;
 }
+bool companionPrepareFlush(bool start);
+bool runtimeFlushReady() {
+  // Start at most one snapshot per request. The final synchronous pass
+  // covers later changes and reports any storage failure to the caller.
+  static bool waiting = false;
+  bool pending = bootProfile.has(Role::Companion) && rolePhase(Role::Companion) == RolePhase::Running &&
+                 !companionPrepareFlush(!waiting);
+#if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
+  if (!commandBotService().prepareLearnedFlush(!waiting)) pending = true;
+#endif
+  waiting = pending;
+  return !waiting;
+}
 bool flushRuntimeState() {
   const uint32_t started = millis();
   flushError[0] = 0;
+#ifdef ARDUINO_ARCH_ESP32
+  memset(saveMs, 0, sizeof(saveMs));
+#endif
   bool ok = true;
   for (unsigned i = 0; i < 3; ++i) {
     const auto role = static_cast<Role>(i);
     if (!bootProfile.has(role)) continue;
     const char *name = role == Role::Repeater ? "repeater" : role == Role::Room ? "room" : "companion";
     if (rolePhase(role) != RolePhase::Running) { runtimeFlushFailed(name); ok = false; continue; }
+#ifdef ARDUINO_ARCH_ESP32
+    const uint32_t roleStart = millis();
+#endif
     const bool saved = role == Role::Repeater ? repeaterFlush() :
                        role == Role::Room ? roomFlush() : companionFlush();
+#ifdef ARDUINO_ARCH_ESP32
+    saveMs[i] = millis() - roleStart;
+#endif
     if (!saved) runtimeFlushFailed(name);
     ok = saved && ok;
   }
@@ -741,6 +782,9 @@ bool flushRuntimeState() {
   return ok;
 }
 void loop() {
+#ifdef ARDUINO_ARCH_ESP32
+  uint32_t step = micros();
+#endif
   loopClocks();
 #if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT && MESHCORE_MAST_ADMIN
   servicePacketPrograms();
@@ -761,15 +805,27 @@ void loop() {
   }
 #endif
   management.loop();
+#ifdef ARDUINO_ARCH_ESP32
+  step = measureStep(DispatchStep::Management, step);
+#endif
   loopLifecycles();
+#ifdef ARDUINO_ARCH_ESP32
+  step = measureStep(DispatchStep::Roles, step);
+#endif
 #if defined(MESHCORE_CLOUD_ROOM) && MESHCORE_CLOUD_ROOM
   loopCloudRoom();
+#ifdef ARDUINO_ARCH_ESP32
+  step = measureStep(DispatchStep::CloudRoom, step);
+#endif
 #endif
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
   commandBot.loop();
 #endif
   if (!refreshRolePresence())
     Serial.println("On-chip role presence reporting unavailable");
+#ifdef ARDUINO_ARCH_ESP32
+  measureStep(DispatchStep::Bot, step);
+#endif
 }
 uint8_t managementPathWidth() { return management.pathWidth(); }
 bool setNativeRolePathWidth(uint8_t width) {

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+namespace onchip {
+inline bool checkpointReady = true;
+inline bool runtimeFlushReady() { return checkpointReady; }
+}
 #include <stdint.h>
 #include <cassert>
 #include <stddef.h>
@@ -109,7 +113,10 @@ inline int esp_ota_set_boot_partition(const esp_partition_t *p) {
   ++switches; return 0;
 }
 inline int esp_ota_abort(unsigned) { ++aborts; return 0; }
-inline int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *s) { *s = bootState; return 0; }
+inline unsigned bootReads = 0;
+inline int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *s) {
+  ++bootReads; *s = bootState; return 0;
+}
 inline int esp_ota_mark_app_valid_cancel_rollback() { ++confirms; bootState = ESP_OTA_IMG_VALID; return 0; }
 inline bool esp_ota_check_rollback_is_possible() { return bootState == ESP_OTA_IMG_PENDING_VERIFY; }
 inline unsigned rollbacks = 0;

@@ -1077,7 +1077,7 @@ void cloudRoomLinkLoop() {
 void cloudRoomLinkAdvertised(unsigned alias) {
   if (alias < 2) link.advertised.fetch_or(1u << alias, std::memory_order_relaxed);
 }
-void cloudRoomLinkStatus(char *out, size_t capacity) {
+void cloudRoomLinkStatus(char *out, size_t capacity, const uint8_t *managementKey) {
   const Phase phase = link.get();
   const char *state = phase == Phase::Idle && !link.any ? "idle"
       : phase == Phase::Queued || phase == Phase::Running || phase == Phase::Finishing ? "working"
@@ -1085,7 +1085,10 @@ void cloudRoomLinkStatus(char *out, size_t capacity) {
   const auto mode = cloudRoomRoomMode();
   const char *room = mode == CloudRoomRoomMode::Cloud ? "cloud" : mode == CloudRoomRoomMode::Local ? "local" : "off";
   char node[9] = "none";
-  nodeId(node);
+  if (managementKey) {
+    cloudnode::Writer w(node, sizeof(node));
+    w.hex(managementKey, 4);
+  }
   snprintf(out, capacity, " link=%s room=%s node=%s", state, room, node);
 }
 unsigned cloudRoomLinkFailures() { return link.failures; }

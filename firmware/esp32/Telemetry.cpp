@@ -68,6 +68,9 @@ size_t encodeTelemetry(const TelemetrySample &s, const char *device, const char 
              "dma_largest_bytes=%ui,wifi_connected=%ui",
              double(t.uptime_ms) / 1000, r.free_heap, r.minimum_heap, s.largestHeap,
              r.dma_free_heap, r.dma_minimum_heap, r.dma_largest_heap, unsigned(r.wifi_connected));
+  out.append(",loop_peak_seconds=%.6f,loop_gap_peak_seconds=%.6f,"
+             "loop_gaps_50ms_total=%ui,loop_gaps_250ms_total=%ui",
+             s.peakUs / 1e6, s.gapUs / 1e6, s.gaps50, s.gaps250);
   if (r.wifi_connected)
     out.append(",wifi_rssi_dbm=%di,wifi_uptime_seconds=%.3f", r.wifi_rssi, double(t.wifi_uptime_ms) / 1000);
   if (s.psramTotal)

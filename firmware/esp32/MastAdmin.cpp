@@ -232,7 +232,7 @@ constexpr Help topics[] = {
     {"radio-controls", "get/set cad on|off; int.thresh 0..255; agc.reset.interval 0..1020 seconds (4s units); rxboost on|off; af 0..9; saved after reply"},
     {"autoadvert", "get autoadvert; set autoadvert on|off; saved/live device-wide startup/periodic adverts; manual app/admin adverts unchanged"},
     {"sntp", "get sntp.current|server|interval; set sntp.server HOST|off; set sntp.interval 60..86400; seconds; saved/live; current: fresh SNTP/GPS only"},
-    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system|loop"},
+    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system|loop|work"},
     {"mqtt", "mqtt status|uri|name|iata|prefix|audience|format|filter; FIELD VALUE; username|password|ca clear|HEX; commit|discard; reboot applies"},
     {"cloudroom", "cloudroom join CODE[@HOST]|create CODE[@HOST] NAME|convert CODE[@HOST]|invite|unlink [ALIAS]; Management RF"},
     {"cloudroom", "cloudroom 2/3: list [N]|nodes [N]|revoke ID|password [PW|open|new]|share on|off|probe [HOST]|result; help cloudroom 3", 2},
@@ -1817,7 +1817,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
       strcpy(reply.text, "Error: cloud room credential uploads require encrypted Management RF; config retain copies existing settings");
       return;
     }
-    cloudRoomCommand(command, reply.text, std::min(replyCapacity, sizeof(reply.text)));
+    cloudRoomCommand(command, reply.text, std::min(replyCapacity, sizeof(reply.text)),
+                     management_ ? management_->publicKey() : nullptr);
     return;
   }
   if (!strcmp(input, "packet") || !strncmp(input, "packet ", 7) || !strcmp(input, "help packet")) {
@@ -2562,6 +2563,9 @@ void MastAdmin::serviceScheduledRestart() {
   std::unique_lock<std::mutex> guard(scheduledRestart.lock);
   if (scheduledRestart.state != ScheduledRestart::Requested && !restartWaiting_) return;
   if (scheduledRestart.state == ScheduledRestart::Requested) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (!runtimeFlushReady()) return;
+#endif
     scheduledRestart.state = ScheduledRestart::Flushing;
     guard.unlock();
 #if defined(MESHCORE_MAST_WEB_TEST)
@@ -2681,6 +2685,12 @@ void MastAdmin::loop() {
     else snprintf(outcome_, sizeof(outcome_), "Error: filesystem check failed (%s)", esp_err_to_name(result));
 #endif
   } else if (effect_ == Effect::Reboot || effect_ == Effect::Save) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (!runtimeFlushReady()) {
+      strcpy(outcome_, effect_ == Effect::Save ? "Saving contacts" : "Saving contacts before reboot");
+      return;
+    }
+#endif
     if (!flushRuntimeState()) {
       snprintf(outcome_, sizeof(outcome_), "Error: %s %s failed%s", runtimeFlushError(),
                effect_ == Effect::Reboot ? "flush" : "save",

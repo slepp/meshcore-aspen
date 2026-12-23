@@ -4,6 +4,7 @@
 #include "EspUpdate.h"
 #include "Config.h"
 #ifndef MESHCORE_ESP_UPDATE_TEST
+#include "Runtime.h"
 #include <Arduino.h>
 #include <Identity.h>
 #include <esp_heap_caps.h>
@@ -452,13 +453,23 @@ void serviceEspUpdate(bool rolesReady, bool wifiReady, bool wifiEnabled) {
   const uint32_t requested = flushRequested.load();
   if (requested != flushCompleted.load()) {
     const auto flush = flushRuntime.load();
+    if (flush && !runtimeFlushReady()) return;
     flushResult = !flush || flush(); flushCompleted = requested;
   }
   const bool provisioned = publicProvisioningReady();
   rolesReady = rolesReady && provisioned;
-  esp_ota_img_states_t state;
-  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
-      state == ESP_OTA_IMG_PENDING_VERIFY) rollbackObserved = true;
+  // The bootloader selects this state before dispatch starts. Avoid reading
+  // OTA metadata in every loop while waiting for network or role health.
+  static bool stateKnown = false, attempted = false;
+  static uint32_t lastAttempt = 0;
+  if (!healthy && !rollbackObserved && !stateKnown &&
+      (!attempted || uint32_t(millis() - lastAttempt) >= 1000)) {
+    attempted = true;
+    lastAttempt = millis();
+    esp_ota_img_states_t state;
+    stateKnown = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK;
+    if (stateKnown && state == ESP_OTA_IMG_PENDING_VERIFY) rollbackObserved = true;
+  }
   // AP/NTP outages do not cause reset loops. Confirmation waits for a useful
   // network service, unless station joining was deliberately disabled. With
   // ready roles and no WiFi, the image is confirmed after ten minutes so a
@@ -494,6 +505,8 @@ void serviceEspUpdate(bool rolesReady, bool wifiReady, bool wifiEnabled) {
       if (esp_ota_mark_app_invalid_rollback_and_reboot() != ESP_OK) rollbackRecord.magic = 0;
       rollbackRequested = false; rebootRequested = false; rebootAt = 0;
       recovery = "Application rollback failed; use retained USB recovery";
+    } else if (flushRuntime.load() && !runtimeFlushReady()) {
+      return;
     } else if (const auto flush = flushRuntime.load(); !acceptFlush(!flush || flush())) {
       rebootRequested = false; rebootAt = 0;
       recovery = "Native state flush failed; application reboot cancelled; inspect native role storage and bot contacts";

@@ -288,12 +288,31 @@ static void companion_checkpoint() {
     const std::string local = std::string("/bl/") + prefix;
     const auto recovered = onchip::companion_persistence::blobGet(companionFiles, local.c_str(), fallback);
     assert(Bytes(fallback, fallback + recovered) == oldBlob);
+    static unsigned contactWrites = 0;
+    contactWrites = 0;
+    filesystem_test::step = [](const char *phase) {
+      if (!strcmp(phase, "file.before-write") && filesystem_test::files.count("/companion/contacts3-writing"))
+        ++contactWrites;
+    };
     assert(companionFlush()); // Explicit force updates an existing 30-character blob path.
+    filesystem_test::step = nullptr;
     assert(filesystem_test::files.at(primary) == lastAdvert);
     const auto metadata = filesystem_test::files.at("/companion/contacts3");
+    assert(contactWrites && contactWrites <= (metadata.size() + 511) / 512);
+    // A clean checkpoint must not rewrite the same files. Dirty the
+    // contact again before testing the metadata failure path.
+    static unsigned opened = 0;
+    opened = 0;
+    filesystem_test::step = [](const char *phase) {
+      if (!strcmp(phase, "file.before-open-write")) ++opened;
+    };
+    assert(companionFlush() && opened == 0);
+    filesystem_test::step = nullptr;
+    caller.rtc.setCurrentTime(1791700500); lastAdvert = caller.advert();
+    f.mux.received(lastAdvert.data(), lastAdvert.size(), -90, 5); f.step();
     filesystem_test::step = [](const char *phase) {
       if (!strcmp(phase, "file.before-write") && filesystem_test::files.count("/companion/contacts3-writing")) {
-        filesystem_test::writeLimit = 0; errno = EIO;
+        filesystem_test::writeLimit = 17; errno = EIO;
       }
     };
     assert(!flushRuntimeState());

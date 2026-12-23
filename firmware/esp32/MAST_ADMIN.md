@@ -130,7 +130,9 @@ leaves the service off.
 ### Remote logs and memory checks
 
 Use `state save` to save contacts and native role state before maintenance.
-Read `job` for the result. `reboot` performs the same save before restarting.
+While `job` reports `Saving contacts`, the radio continues handling traffic.
+Wait for `State saved` before disconnecting power. `reboot` performs the
+same save before restarting.
 
 `storage status` reports filesystem space. If saves report an I/O error, make
 an [encrypted backup](../../NODE_BACKUP.md) before running `storage check`
@@ -198,7 +200,14 @@ microseconds, remaining diagnostics stack low-water in bytes and whether the
 queue uses PSRAM. These measurements reset at reboot. Run `stats loop`
 before and after an upload to measure the intervening loop count, peak
 duration, maximum gap and counts of gaps of at least 10 ms and 50 ms.
-Each read starts a new interval for all clients. Use `stats memory`'s
+Use `stats work` to locate slow work. It reports peak microseconds for
+input and WiFi, management and clocks, native roles, shared rooms, the bot,
+radio service and maintenance (including updates and dashboard publication).
+These peaks may come from different iterations. Each command starts its own
+new interval for all clients. Both leave telemetry counters intact.
+`save_ms` shows the last synchronous save time in milliseconds for the
+repeater, room and companion, in that order. Background writes are excluded.
+Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.
 

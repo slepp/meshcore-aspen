@@ -47,6 +47,7 @@ void collect(TelemetrySample &s, const RadioDashboard::RadioStatus &radio,
              WifiKissMultiplexer &mux, mesh::MainBoard &board) {
   s.radio = radio;
   s.largestHeap = ESP.getMaxAllocHeap();
+  dispatchCounters(s.peakUs, s.gapUs, s.gaps50, s.gaps250);
   s.psramTotal = ESP.getPsramSize();
   if (s.psramTotal) {
     s.psramFree = ESP.getFreePsram();

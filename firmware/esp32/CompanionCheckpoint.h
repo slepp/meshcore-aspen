@@ -41,10 +41,13 @@ public:
     });
   }
 
+  bool busy() const { return writer_.busy(); }
   void poll(DataStoreHost &host, Adverts &pending, unsigned long &deadline,
-            bool (*filter)(const ContactInfo &)) {
+            bool (*filter)(const ContactInfo &), bool force = false) {
     finish(pending, deadline, false);
-    if (!deadline || int32_t(millis() - deadline) < 0 || writer_.busy()) return;
+    if (writer_.busy()) return;
+    if (force ? (!deadline && pending.empty())
+              : (!deadline || int32_t(millis() - deadline) < 0)) return;
     deadline = millis() + ContactRefresh::NormalMs;
     auto *copy = allocateRoleStorage<Snapshot>("companion contact snapshot");
     if (!copy) return;
