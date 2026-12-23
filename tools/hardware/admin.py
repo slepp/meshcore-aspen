@@ -222,7 +222,8 @@ class NativeClient:
             return
         width = 1 + (route[0] >> 6)
         forwarded = kiss(bytes((packet[0], route[0] - hops)) + packet[2 + hops * width:])
-        end = time.monotonic() + min(self.timeout, self.forward_wait)
+        started = time.monotonic()
+        end = started + min(self.timeout, self.forward_wait)
         tail = b""
         while (left := end - time.monotonic()) > 0:
             self.connection.settimeout(left)
@@ -234,6 +235,14 @@ class NativeClient:
                 raise ValueError("KISS gateway disconnected during upload")
             tail += data
             if forwarded in tail:
+                # A slow login, flash write or command retry says little about
+                # the airtime of a data frame. Follow actual forwarded copies.
+                samples = getattr(self, "forward_samples", None)
+                if samples is not None:
+                    samples.append(time.monotonic() - started)
+                    if len(samples) >= 4:
+                        typical = sorted(samples)[(3 * len(samples) - 1) // 4]
+                        self.forward_wait = max(.35, min(4., 1.5 * typical + .05))
                 return
             tail = tail[-len(forwarded):]
 
@@ -701,12 +710,15 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
         started = time.monotonic()
         api = transport.command("bulk api")
         if radio:
+            transport.forward_samples = deque(maxlen=8)
             transport.forward_wait = max(.35, min(4., time.monotonic() - started))
     reserve = radio and api == PACKED_API + " lz4=1 reserve=512"
     lz4 = reserve or (radio and api == PACKED_API + " lz4=1")
     if reserve and len(payload) - received > 3 * CHUNK:
+        started = time.monotonic()
         if transport.command("bulk reserve") != "Reserved 512":
             raise ValueError("Radio did not confirm the upload timestamp range")
+        transport.forward_wait = max(.35, min(transport.forward_wait, time.monotonic() - started))
     packed = lz4 or (radio and api == PACKED_API)
     bulk = packed or api == BULK_API
     # Direct KISS bursts leave room for the final request. A routed

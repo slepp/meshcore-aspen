@@ -1290,6 +1290,37 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         client.wait_for_forward(b"\x02\x80" + payload, b"\x80")
         self.assertEqual(client.connection.recv.call_count, 4)
 
+    def test_retry_delay_does_not_set_the_upload_pace(self):
+        route = mast_cli.relay_path("123456")
+        client = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+        client.path = route
+        client.timeout = 8
+        client.command = MagicMock(side_effect=[mast_cli.PACKED_API + " lz4=1 reserve=512", "Reserved 512"])
+        # Discovery required a retry. The reservation returned promptly.
+        data = bytes(range(192))
+        with patch.object(mast_cli.time, "monotonic", side_effect=[0, 2.9, 3, 3.3]), \
+                patch.object(mast_cli, "bulk_window", return_value="ACK abc next=4"):
+            mast_cli.transfer(client, "source", "abc", data, 0)
+        self.assertEqual(client.forward_wait, .35)
+        # Even when both commands are slow, clean relay copies set the pace.
+        client.forward_wait = 2.9
+        client.connection = MagicMock()
+        client.connection.recv.return_value = mast_cli.kiss(b"\x02\x80payload")
+        for delay in (.12, 1.6, .13, .14):
+            with patch.object(mast_cli.time, "monotonic", side_effect=[0, 0, delay]):
+                client.wait_for_forward(b"\x02" + route + b"payload", route)
+        self.assertEqual(client.forward_wait, .35)
+        # A slower PHY needs a longer wait. An absent copy has no timing sample.
+        client.forward_samples.clear()
+        client.forward_wait = 2
+        for delay in (.7, .8, .9, 1.0):
+            with patch.object(mast_cli.time, "monotonic", side_effect=[0, 0, delay]):
+                client.wait_for_forward(b"\x02" + route + b"payload", route)
+        self.assertAlmostEqual(client.forward_wait, 1.4)
+        client.connection.recv.side_effect = socket.timeout
+        client.wait_for_forward(b"\x02" + route + b"payload", route)
+        self.assertAlmostEqual(client.forward_wait, 1.4)
+
     def test_bulk_http_retries_corrupt_block_and_waits_for_live_retry(self):
         source = b" " * 3073
         digest = hashlib.sha256(source).hexdigest()

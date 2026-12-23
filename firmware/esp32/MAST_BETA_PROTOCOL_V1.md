@@ -288,7 +288,12 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
   the session's replay cursor and submits verified bytes to the destination.
   Direct transfers use up to eight data packets per window. Routed transfers
   can fill a 64-cell block. The client listens for up to two nearby forwards
-  per packet, with a timeout based on the capability round trip.
+  per packet. It starts with the quicker of the capability and reservation
+  round trips when both are available. After four matching forwards it uses
+  the 75th percentile of the last eight observed delays, multiplied by 1.5
+  plus 50 ms, with a minimum of 350 ms and a maximum of four seconds.
+  A missed forward contributes no timing sample. Only the receiver’s bitmap
+  determines which cells to resend.
 * With `lz4=1`, a Lua or Wasm window can use
   `bulk KIND ID BASE SIZE HASH lz4=RAW`. Send one independent LZ4 block
   without a frame header, size prefix or dictionary. Here `SIZE` counts
