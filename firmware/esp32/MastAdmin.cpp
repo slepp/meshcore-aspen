@@ -1553,26 +1553,28 @@ void MastAdmin::setupCommand(const char *command, Reply &reply) {
   strcpy(reply.text, "Saved public setup; identities, settings and files retained. Save mqtt and HTTPS settings before generic update");
 #endif
 }
-void MastAdmin::Window::part(const char *text) {
-  char tag[17], encoded[97], extra;
-  unsigned index;
-  uint8_t bytes[TransferCell];
-  if (sscanf(text, "%16[0-9a-f] %2u %96s %c", tag, &index, encoded, &extra) != 3 ||
-      strlen(tag) != 16 || index >= TransferCells) return;
-  const size_t count = strlen(encoded) / 2;
-  if (!count || !hex(encoded, bytes, count)) return;
-  block.expire(millis());
-  if (!block.bytes || strcmp(key, tag)) {
-    block.clear();
+// Native REQ after timestamp and opcode: SHA-256 prefix, first cell,
+// byte count, one to three adjacent cells and zero cipher padding.
+bool MastAdmin::Window::part(const uint8_t *data, size_t size) {
+  constexpr size_t header = 10;
+  if (size < header) return false;
+  const size_t index = data[8], count = data[9];
+  if (!count || count > 3 * TransferCell || index >= TransferCells ||
+      count > (TransferCells - index) * TransferCell ||
+      size < header + count || size - header - count >= 16) return false;
+  for (size_t i = header + count; i < size; ++i)
+    if (data[i]) return false;
+  const uint32_t now = millis();
+  block.expire(now);
+  if (!block.bytes || memcmp(key, data, sizeof(key))) {
     memset(lengths, 0, sizeof(lengths));
-    strcpy(key, tag);
+    memcpy(key, data, sizeof(key));
   }
-  if (block.acquire(millis())) {
-    memcpy(block.bytes.get() + index * TransferCell, bytes, count);
-    lengths[index] = count;
-  }
-  clearSecret(bytes, sizeof(bytes));
-  clearSecret(encoded, sizeof(encoded));
+  if (!block.acquire(now)) return false;
+  memcpy(block.bytes.get() + index * TransferCell, data + header, count);
+  for (size_t off = 0; off < count; off += TransferCell)
+    lengths[index + off / TransferCell] = std::min(TransferCell, count - off);
+  return true;
 }
 
 // The web mailbox supplies a complete block. On radio, only this request
@@ -1601,7 +1603,7 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
   const uint8_t *bytes;
   if (window) {
     window->block.expire(millis());
-    const bool match = window->block.bytes && !strncmp(window->key, digest, 16);
+    const bool match = window->block.bytes && !memcmp(window->key, expected, sizeof(window->key));
     uint64_t missing = 0;
     for (size_t i = 0; i * TransferCell < size; ++i)
       if (!match || window->lengths[i] != std::min(TransferCell, size - i * TransferCell))
@@ -1649,7 +1651,10 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
     strcpy(reply.text, "Error: mast replay storage invalid; administration disabled"); return;
   }
   if (input && !strcmp(input, "bulk api")) {
-    strcpy(reply.text, "Bulk v1 cells=64 bytes=3072 timeout=120"); return;
+    strcpy(reply.text, transport == Transport::NativeEncrypted ?
+           "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3" :
+           "Bulk v1 cells=64 bytes=3072 timeout=120");
+    return;
   }
   if (!input || strlen(input) > TextLimit) {
     strcpy(reply.text, "Error: CLI text exceeds 162 bytes"); return;

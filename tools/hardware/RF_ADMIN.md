@@ -125,6 +125,14 @@ Retain the seed and the client's adjacent `.clock` timestamp file; its directory
 must be writable. Use one active client per seed so concurrent clients do not
 compete for the same replay state. Keep both files private and out of commits.
 
+### Choose a route
+
+Leave out `--via` to learn a route at login. To use specific repeaters, add
+`--via a1b2c3` or `--via a1b2c3,d4e5f6` before the command. List public key
+prefixes from the gateway towards the mast. Use the same width throughout
+(one, two or three bytes per hop). The client sends the reverse route for
+replies and waits for the last hop before accepting a command result.
+
 ### Upload the greeting
 
 1. **Read capabilities and export before changing anything.** Substitute your
@@ -208,10 +216,16 @@ restart; reverting code does not undo data changes or packets already sent.
 
 ## What happens on the radio
 
-The uploader logs in, sends `source begin` and checks `bulk api`. On Aspen,
-it sends up to eight cells per window and resends missing cells. Aspen checks
-the block digest, then groups cells into 3072-byte writes. After `source commit`,
-the client waits for activation and checks the selected hash.
+The uploader checks `bulk api` after `source begin`. Each encrypted packet
+can carry three 48-byte cells. On direct links the client queues up to
+eight packets before requesting a reply. On repeated routes it listens
+for nearby repeaters before sending the next packet and asks for a receipt
+after up to 64 cells. Only the mast's reply confirms delivery.
+
+If packets go missing, the client sends the requested cells again. A digest
+mismatch repeats that window. Aspen verifies the block before saving progress
+in steps of 3,072 bytes and one final remainder. After `source commit`, the
+client waits for activation and checks the selected hash.
 
 With a companion console or older firmware, send numbered chunks. A
 `buffered` suffix means the bytes are in RAM. After a disconnect, repeat

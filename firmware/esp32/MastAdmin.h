@@ -34,9 +34,10 @@ public:
   // One volatile receive window per authenticated radio session.
   struct Window {
     TransferBlock block;
-    char key[17]{};
+    uint8_t key[8]{};
     uint8_t lengths[TransferCells]{};
-    void part(const char *text);
+    static constexpr uint8_t PackedPart = 0xb1;
+    bool part(const uint8_t *data, size_t size);
   };
   void bulk(const char *text, Reply &reply, Window *window = nullptr, const uint8_t *sender = nullptr);
   void acknowledged(uint32_t ticket, bool transmitted);

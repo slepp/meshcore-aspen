@@ -24,13 +24,10 @@ need no firmware/client modification, package installation, mast-admin login,
 CLI correlation tag or knowledge of the source-transfer extension. A room's
 normal access policy is separate from mast ownership.
 
-Owners may use private management commands and deployment tooling. The source
-chunk/receipt grammar below is encrypted application text inside existing
-MeshCore `TXT_MSG` packets, not a new public packet type, routing header or
-`MULTIPART` protocol. Unmodified community repeaters must be able to relay
-login, commands and replies using native flood/direct routes without parsing
-or implementing the private commands. Do not require public peers or transit
-repeaters to participate in upload authentication, reassembly or activation.
+Management uses encrypted MeshCore `TXT_MSG` packets for commands and
+receipts and encrypted `REQ` packets for packed upload data. Repeaters
+forward these packets using ordinary flood or direct routes. Only the
+management endpoint authenticates, reassembles and activates uploads.
 
 Acceptance separates these concerns: an unrelated disposable stock identity
 exercises public bot messaging without any admin login; an owner identity
@@ -207,8 +204,8 @@ The raw-KISS reference completes the native reciprocal PATH exchange after
 flood login. It can retransmit a command twice within its bounded deadline,
 changing only native attempt bits while retaining timestamp, text and
 correlation tag. This avoids relay packet dedup without repeating an admitted
-backend action. Login loss still requires a fresh login; timeout never means
-success. Stock companions already own their native route handling.
+backend action. On a fixed route, the client can retry a lost management login once
+with a fresh timestamp. Stock companions already own their native route handling.
 
 | Command | Stable result/meaning |
 | --- | --- |
@@ -253,8 +250,12 @@ machine-readable deployment result.
 
 ## Bulk transfers
 
-After login, `bulk api` returns `Bulk v1 cells=64 bytes=3072 timeout=120`.
-If the peer lacks this capability, use its numbered `chunk` commands.
+After login, `bulk api` returns `Bulk v2 cells=64 bytes=3072 timeout=120 pack=3`
+over encrypted Management RF and `Bulk v1 cells=64 bytes=3072 timeout=120`
+on the web. Older RF endpoints advertising v1 take `part HASH16 I HEX`
+as untagged encrypted CLI text, one cell at a time. Without a supported
+bulk capability, use numbered `chunk` commands.
+
 Run the destination's normal `begin` before sending blocks. Each block starts
 on a 48-byte cell boundary. `BASE` is the zero-based cell index in the upload,
 `SIZE` is 1 through 3072 decoded bytes and `HASH` is the lowercase SHA-256
@@ -264,19 +265,26 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
 * On the web, POST `bulk KIND ID BASE SIZE HASH HEX` to `/admin/command`
   with the session header. Only this command accepts the larger body, up to
   6271 ASCII bytes. Send a full 3072 bytes except at the end of the file.
-* On RF, send untagged encrypted CLI `part HASH16 I HEX` packets with fresh
-  timestamps. `HASH16` is the first 16 digits of the block hash. `I` is
-  relative to this window, 0 through 63. All cells except the final one
-  contain 48 bytes. The CLI sends up to eight cells per window, then sends
-  `bulk KIND ID BASE SIZE HASH` as an ordinary tagged command. Each login
-  has one window. Parts can arrive in any order and have no individual reply
-  or flash effect. Only the authenticated block command advances the
-  persistent replay timestamp and submits the bytes to the destination.
-* `MISS HASH16 MASK` requests missing or wrong-length parts. Bit zero of the
-  16-digit hexadecimal mask requests part zero. Send just the requested parts
-  with fresh timestamps, then repeat the block request. `RESEND HASH16`
-  requests the whole window after a digest mismatch. Incomplete windows
-  expire after 120 seconds without a part. A new login starts empty.
+* On RF v2, send native encrypted `REQ` packets with plaintext
+  `timestamp:u32le | 0xb1 | SHA256[0:8] | I:u8 | N:u8 | data[N]` and
+  native zero padding. Use a fresh timestamp per packet. The digest prefix
+  is eight raw bytes of the window hash. `I` is the first cell relative to
+  this window (0 through 63). `N` is 1 through 144 bytes covering up to
+  three consecutive cells. Only the final cell may contain fewer than
+  48 bytes. Never extend a packet past cell 63.
+* Send `bulk KIND ID BASE SIZE HASH` as a tagged CLI command after the
+  window. Each login has one window. Parts may arrive in any order and
+  have no individual reply or flash effect. The block command advances
+  the saved replay timestamp and submits verified bytes to the destination.
+  Direct transfers use up to eight data packets per window. Routed transfers
+  can fill a 64-cell block. The client listens for up to two nearby forwards
+  per packet, with a timeout based on the capability round trip.
+* `MISS HASH16 MASK` requests missing or wrong-length cells. `HASH16` is
+  the first 16 hex digits of the window hash. Bit zero of the 16-digit hex
+  mask requests cell zero. Pack adjacent requested cells together, use
+  fresh timestamps and repeat the block request. `RESEND HASH16` requests
+  the whole window after a digest mismatch. Incomplete windows expire
+  after 120 seconds without a part. A new login starts empty.
 * Success returns the destination's last chunk reply. Only whole storage
   blocks and the final remainder reach flash. The CLI allows five window
   exchanges before stopping. Resume from `begin` if the client disconnects.

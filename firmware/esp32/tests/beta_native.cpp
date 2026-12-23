@@ -121,13 +121,13 @@ struct BetaFixture {
   }
   Bytes send(Peer &peer, const char *text, bool login, bool flood = true, uint8_t width = 1,
              bool terminate = true, unsigned ticks = 100, uint8_t requestType = 0,
-             uint8_t anonymousType = 0) {
+             uint8_t anonymousType = 0, size_t binarySize = 0) {
     uint8_t secret[32];
     peer.self_id.calcSharedSecret(secret, management.publicKey());
     Bytes data(login ? 4 : 5);
     queued_tx::put32(data.data(), ++peer.timestamp);
     if (!login) data[4] = anonymousType ? anonymousType : requestType ? requestType : 4;
-    data.insert(data.end(), text, text + strlen(text) + (terminate ? 1 : 0));
+    data.insert(data.end(), text, text + (binarySize ? binarySize : strlen(text) + (terminate ? 1 : 0)));
     auto *packet = login || anonymousType
         ? peer.createAnonDatagram(PAYLOAD_TYPE_ANON_REQ, peer.self_id,
                                   mesh::Identity(management.publicKey()), secret, data.data(), data.size())
@@ -1084,15 +1084,20 @@ static void public_users_and_private_routes() {
   }
   const std::string key = encode(hash, 8);
   const std::string block = "bulk lua " + id + " 0 96 " + encode(hash, 32);
-  const auto sendPart = [&](unsigned index, char byte) {
-    const std::string part = "part " + key + " " + std::to_string(index) + " " +
-        encode(reinterpret_cast<const uint8_t *>(std::string(48, byte).data()), 48);
-    assert(f.send(owner, part.c_str(), false, true, 3, true, 3).empty());
+  const auto sendPart = [&](uint8_t index, char byte, uint8_t length = 48) {
+    Bytes part(hash, hash + 8);
+    part.push_back(index);
+    part.push_back(length);
+    part.insert(part.end(), length, byte);
+    assert(f.send(owner, reinterpret_cast<const char *>(part.data()), false, true, 3,
+                  false, 3, MastAdmin::Window::PackedPart, 0, part.size()).empty());
   };
   const auto check = [&](const std::string &expected) {
     const auto ack = f.send(owner, block.c_str(), false, true, 3);
     assert(ack.size() > 5 && std::string(ack.begin() + 5, ack.end()).find(expected) == 0);
   };
+  const auto api = f.send(owner, "bulk api", false, true, 3);
+  assert(std::string(api.begin() + 5, api.end()).find("Bulk v2 cells=64 bytes=3072 timeout=120 pack=3") == 0);
   const auto beforeParts = identity_test::commits;
   sendPart(1, ' ');
   sendPart(1, ' ');
@@ -1103,9 +1108,25 @@ static void public_users_and_private_routes() {
   sendPart(1, ' ');
   timeMs += TransferIdleMs;
   check("MISS " + key + " 0000000000000003");
-  sendPart(1, ' ');
-  sendPart(0, ' ');
+  sendPart(0, ' ', 96);
   check("ACK " + id + " next=2");
+  MastAdmin::Window window;
+  Bytes packed(155, 0);
+  packed[8] = 61;
+  packed[9] = 144;
+  packed[10] = 0xc0;
+  packed[154] = 1;
+  assert(!window.part(packed.data(), packed.size()));
+  packed[154] = 0;
+  packed[8] = 62;
+  assert(!window.part(packed.data(), packed.size()));
+  packed[8] = 61;
+  assert(!window.part(packed.data(), 153));
+  assert(window.part(packed.data(), packed.size()));
+  assert(window.lengths[61] == 48 && window.lengths[63] == 48);
+  assert(window.block.bytes[61 * 48] == 0xc0 && window.block.bytes[63 * 48] == 0);
+  packed[9] = 49;
+  assert(window.part(packed.data(), 59) && window.lengths[62] == 1);
   assert(!f.send(owner, "source cancel", false, true, 3).empty());
   timeMs += 61000;
   const auto advert = publicUser.advert();

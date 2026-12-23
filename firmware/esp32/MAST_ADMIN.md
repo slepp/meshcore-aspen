@@ -1764,9 +1764,11 @@ Both transports use these bounded commands:
 | `cancel` | Cancel a staged upload without changing the active source |
 
 The CLI and web editor negotiate [bulk transfers](MAST_BETA_PROTOCOL_V1.md#bulk-transfers).
-Each runtime accepts one source upload at a time. The CLI sends up to eight
-cells before asking which arrived over LoRa. The web editor sends up to
-3072 bytes per request. Older firmware uses sequential 48-byte commands.
+Each runtime accepts one source upload at a time. The CLI packs up to 144
+bytes per LoRa packet and repairs missing cells. It learns the route at
+login or follows [the repeaters you specify](../../tools/hardware/RF_ADMIN.md#choose-a-route).
+The web editor sends up to 3072 bytes per request. The client detects
+older firmware and uses its supported transfer format.
 
 Aspen writes 3072 bytes at a time, plus the final remainder, directly to the
 free slot. Each write is read back before the NVS journal advances. A 32 KiB

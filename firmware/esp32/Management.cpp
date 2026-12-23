@@ -254,6 +254,13 @@ struct Management::Core : mesh::Mesh {
     memcpy(secret, sessions[matches[index]].secret, 32);
   }
   void nativeRequest(mesh::Packet *packet, Session &session, const uint8_t *data, size_t size) {
+    if (size >= 5 && data[4] == MastAdmin::Window::PackedPart) {
+      // Out-of-order parts only populate session RAM. The tagged bulk
+      // command alone can persist the timestamp and advance an upload.
+      if (queued_tx::get32(data) > admin.lastTimestamp(session.id.pub_key) &&
+          session.window.part(data + 5, size - 5)) session.at = millis();
+      return;
+    }
     if (size < 6 || (data[4] != 1 && data[4] != 3 && data[4] != 7)) {
       Serial.println("Management native request unsupported; use status, telemetry or owner information"); return;
     }
@@ -352,16 +359,6 @@ struct Management::Core : mesh::Mesh {
     if (!length || length > MastAdmin::TextLimit) return;
     if (end) for (auto *p = end; p < data + size; ++p) if (*p) return;
     const uint32_t timestamp = queued_tx::get32(data);
-    if (data[4] == 4 && length > 5 && !memcmp(data + 5, "part ", 5)) {
-      if (timestamp <= admin.lastTimestamp(session.id.pub_key)) return;
-      char part[MastAdmin::TextLimit + 1]{};
-      memcpy(part, data + 10, length - 5);
-      session.window.part(part);
-      volatile char *v = part;
-      for (size_t i = 0; i < sizeof(part); ++i) v[i] = 0;
-      session.at = millis();
-      return;
-    }
     uint8_t hash[16];
     mesh::Utils::sha256(hash, sizeof(hash), data + 5, length);
     MastAdmin::Reply result;

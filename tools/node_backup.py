@@ -306,7 +306,8 @@ def run(args, parser):
             password = private_file(args.password_file, 256) if args.password_file else b""
             client = (HttpClient(args.web, password) if args.web else
                       NativeClient(args.gateway, args.port, args.key_file, args.target,
-                                   password.decode("ascii"), timeout=40, retry_commands=False))
+                                   password.decode("ascii"), timeout=40, path=getattr(args, "via", None),
+                                   retry_commands=False))
             try:
                 _, count, size = download(client, args.backup, seed, args.resume, bool(args.gateway), args.saved,
                                           args.volatile)

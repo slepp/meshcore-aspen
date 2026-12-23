@@ -138,18 +138,26 @@ class MastClientTests(unittest.TestCase):
     def setUp(self):
         configure_inventory(self)
 
-    def test_fixed_route_is_queued_before_the_next_command_without_settling_wait(self):
+    def test_fixed_route_retries_lost_login_and_reverses_the_return_path(self):
         with tempfile.TemporaryDirectory() as directory:
             seed = Path(directory) / "seed"
             seed.write_bytes(bytes(range(32)))
             seed.chmod(0o600)
             connection = MagicMock()
             with patch.object(mast_cli.socket, "create_connection", return_value=connection), \
-                    patch.object(mast_cli.NativeClient, "exchange", return_value="OK"), \
+                    patch.object(mast_cli.NativeClient, "exchange", side_effect=[socket.timeout, "OK"]) as login, \
                     patch.object(mast_cli.time, "sleep") as sleep:
+                connection.recv.side_effect = socket.timeout
+                path = mast_cli.relay_path("123456,45c0db")
                 client = mast_cli.NativeClient("modem", 8001, seed, bytes([42]).hex() * 32,
-                                              "", path=b"\x01\x12")
+                                              "", path=path)
+                self.assertEqual(login.call_count, 2)
                 connection.sendall.assert_called_once()
+                frame = connection.sendall.call_args.args[0][2:-1]
+                packet = frame.replace(b"\xdb\xdc", b"\xc0").replace(b"\xdb\xdd", b"\xdb")
+                self.assertEqual(packet[1:8], path)
+                _, plain = mast_cli.decode(client.secret, client.target, client.public, packet)
+                self.assertEqual(plain[:8], mast_cli.relay_path("45c0db,123456") + b"\xff")
                 sleep.assert_called_once_with(.5)
                 client.close()
 
@@ -1173,6 +1181,66 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         mast_cli.transfer(Radio(), "source", identifier, payload, 0, progress.append)
         self.assertEqual(sent, list(range(8)) + [1, 6] + list(range(8)) * 7 + [0])
         self.assertEqual(progress, ["Durable chunk 64/65", "Durable chunk 65/65"])
+
+    def test_packed_radio_repairs_only_requested_runs_and_stops_at_storage_boundary(self):
+        data = bytes(range(256)) * 12 + b"tail"
+        digest = hashlib.sha256(data[:3072]).digest()
+        identifier = digest.hex()[:16]
+        parts, headers = [], []
+
+        class Radio(mast_cli.NativeClient):
+            def __init__(self, path):
+                self.path = path
+
+            def exchange(self, text, *, part=False):
+                if text == "bulk api":
+                    return mast_cli.PACKED_API
+                if part:
+                    parts.append((text[:8], text[8], text[9], text[10:]))
+                    return
+                _, _, _, base, size, sha = text.split()
+                headers.append((int(base), int(size)))
+                if len(headers) == 1 and int(size) == 3072:
+                    return f"MISS {sha[:16]} 8000000000000016"
+                end = int(base) * 48 + int(size)
+                suffix = " buffered" if end < 3072 else ""
+                return f"ACK {identifier} next={(end + 47) // 48}{suffix}"
+
+        mast_cli.transfer(Radio(b"\x81\x12\x34\x56"), "source", identifier, data, 0)
+        self.assertEqual(headers, [(0, 3072), (0, 3072), (64, 4)])
+        self.assertEqual(b"".join(p[3] for p in parts[:22]), data[:3072])
+        self.assertEqual([(i, size) for _, i, size, _ in parts[22:]], [(1, 96), (4, 48), (63, 48), (0, 4)])
+        for key, index, count, payload in parts[:-1]:
+            self.assertEqual((key, payload), (digest[:8], data[index * 48:index * 48 + count]))
+        headers.clear()
+        parts.clear()
+        # Direct bursts fit eight modem frames. No extra forwarder waits.
+        mast_cli.transfer(Radio(b"\x80"), "source", identifier, data, 0)
+        self.assertEqual(headers, [(0, 1152), (24, 1152), (48, 768), (64, 4)])
+
+    def test_relay_pacing_waits_for_second_copy_and_tolerates_a_missing_forward(self):
+        route = mast_cli.relay_path("123456,45c0db")
+        self.assertEqual(route, bytes.fromhex("8212345645c0db"))
+        for invalid in ("", "aa,bbbb", "xx", "11223344", ",".join(["abcdef"] * 22)):
+            with self.assertRaises(mast_cli.argparse.ArgumentTypeError):
+                mast_cli.relay_path(invalid)
+        client = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+        client.connection = MagicMock()
+        client.path = route
+        client.forward_wait = .35
+        client.timeout = 6
+        payload = b"\x00\xc0\xdbabc"
+        packet = b"\x02" + route + payload
+        first = mast_cli.kiss(b"\x02\x81" + route[4:] + payload)
+        forwarded = mast_cli.kiss(b"\x02\x80" + payload)
+        client.connection.recv.side_effect = [mast_cli.kiss(packet) + first, forwarded[:4], forwarded[4:]]
+        client.wait_for_forward(packet, route)
+        self.assertEqual(client.connection.recv.call_count, 3)
+        client.connection.recv.side_effect = socket.timeout
+        client.wait_for_forward(packet, route)
+        self.assertEqual(client.connection.recv.call_count, 4)
+        client.wait_for_forward(b"\x02\x80" + payload, b"\x80")
+        self.assertEqual(client.connection.recv.call_count, 4)
 
     def test_bulk_http_retries_corrupt_block_and_waits_for_live_retry(self):
         source = b" " * 3073

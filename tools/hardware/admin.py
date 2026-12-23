@@ -144,6 +144,15 @@ def reciprocal_path(secret, sender, target, packet, learned):
     return b"\x22" + learned + bytes((target[0], sender[0])) + encrypt(secret, body)
 
 
+def relay_path(value):
+    hops = value.lower().split(",")
+    width = len(hops[0]) // 2
+    if (width not in (1, 2, 3) or len(hops) > 63 or width * len(hops) > 64 or
+            any(len(h) != width * 2 or not re.fullmatch("[0-9a-f]+", h) for h in hops)):
+        raise argparse.ArgumentTypeError("Use equal-width repeater prefixes of 2, 4 or 6 hex digits, up to 64 bytes")
+    return bytes([((width - 1) << 6) | len(hops)]) + bytes.fromhex("".join(hops))
+
+
 class NativeClient:
     def __init__(self, gateway, port, seed_file, target, password, timeout=20, room=False, path=None,
                  tagged=True, retry_commands=True):
@@ -168,10 +177,20 @@ class NativeClient:
         self.received_cli = deque(maxlen=32)
         self.routed_responses = self.incomplete_routes = self.route_repairs = 0
         self.timeout = timeout
+        self.forward_wait = .35
         self.connection = socket.create_connection((gateway, port), timeout=5)
         self.tag = secrets.randbits(64)
         try:
-            self.exchange(password, login=True, room=room)
+            try:
+                self.exchange(password, login=True, room=room)
+            except TimeoutError:
+                if path is None or not retry_commands or room:
+                    raise
+                # A lost login has no cached reply. Allow the mast's one-second
+                # login interval and use a fresh timestamp before any command.
+                if self.timeout < 1.1:
+                    time.sleep(1.1 - self.timeout)
+                self.exchange(password, login=True)
             if path is not None:
                 self.path = path
                 self.send_fixed_path()
@@ -187,11 +206,36 @@ class NativeClient:
             raise ValueError("No fixed native return route")
         # Match the native reciprocal-PATH delay; the relay may still be sending the login reply.
         time.sleep(.5)
-        body = self.fixed_path + b"\xff" + secrets.token_bytes(4)
+        width = 1 + (self.fixed_path[0] >> 6)
+        hops = [self.fixed_path[i:i + width] for i in range(1, len(self.fixed_path), width)]
+        body = self.fixed_path[:1] + b"".join(reversed(hops)) + b"\xff" + secrets.token_bytes(4)
         packet = (b"\x22" + self.fixed_path + bytes((self.target[0], self.public[0])) +
                   encrypt(self.secret, body))
-        # The modem queues KISS data frames in arrival order, before the next command.
         self.connection.sendall(kiss(packet))
+        self.wait_for_forward(packet, self.fixed_path)
+
+    def wait_for_forward(self, packet, route):
+        # Let the nearest two repeaters clear the shared channel. A copy
+        # only paces the next send. The receiver's bitmap decides delivery.
+        hops = min(2, route[0] & 63)
+        if not hops:
+            return
+        width = 1 + (route[0] >> 6)
+        forwarded = kiss(bytes((packet[0], route[0] - hops)) + packet[2 + hops * width:])
+        end = time.monotonic() + min(self.timeout, self.forward_wait)
+        tail = b""
+        while (left := end - time.monotonic()) > 0:
+            self.connection.settimeout(left)
+            try:
+                data = self.connection.recv(512)
+            except socket.timeout:
+                return
+            if not data:
+                raise ValueError("KISS gateway disconnected during upload")
+            tail += data
+            if forwarded in tail:
+                return
+            tail = tail[-len(forwarded):]
 
     def exchange(self, text, login=False, room=False, *, part=False):
         self.timestamp = max(self.timestamp + 1, int(time.time()))
@@ -204,26 +248,35 @@ class NativeClient:
             os.fsync(stream.fileno())
         prefix = "" if login or part or not self.tagged else f"{self.tag:016x}|"
         self.tag = (self.tag + 1) % (1 << 64)
-        wire_text = (prefix + text).encode("ascii")
+        packed = part and isinstance(text, bytes)
+        wire_text = text if packed else (prefix + text).encode("ascii")
         if len(wire_text) > (15 if login else 162):
             raise ValueError("Native text capacity exceeded")
         body = struct.pack("<I", self.timestamp)
         if login and room:
             body += struct.pack("<I", self.timestamp)  # Native room sync-since, not mast CLI framing.
-        body += wire_text + b"\0" if login else b"\x04" + wire_text
+        if packed:
+            body += b"\xb1" + wire_text
+        else:
+            body += wire_text + b"\0" if login else b"\x04" + wire_text
         route = b"\x80" if self.path is None else self.path
-        header = (7 if login else 2) << 2 | (1 if self.path is None else 2)
+        kind = 0 if packed else 7 if login else 2
+        header = kind << 2 | (1 if self.path is None else 2)
         identities = bytes((self.target[0],)) + self.public if login else bytes((self.target[0], self.public[0]))
         packet = bytes((header,)) + route + identities + encrypt(self.secret, body)
         if len(packet) > 255:
             raise ValueError("Native packet capacity exceeded")
         self.connection.sendall(kiss(packet))
         if part:
+            self.wait_for_forward(packet, route)
             return
         deadline = time.monotonic() + self.timeout
         attempts = 0
         retry_limit = 2 if getattr(self, "retry_commands", True) else 0
-        next_retry = time.monotonic() + self.timeout / 3
+        interval = self.timeout / 3
+        if not login and text.startswith("bulk ") and text != "bulk api":
+            interval = min(interval, max(1.5, self.forward_wait * 4))
+        next_retry = time.monotonic() + interval
         frame, escaped, valid = bytearray(), False, False
         total = 0
         route_repaired = False
@@ -231,6 +284,8 @@ class NativeClient:
             wake = min(deadline, next_retry) if not login and attempts < retry_limit else deadline
             self.connection.settimeout(max(.01, wake - time.monotonic()))
             try:
+                if wake <= time.monotonic():
+                    raise socket.timeout
                 data = self.connection.recv(512)
             except socket.timeout:
                 if login or attempts == retry_limit:
@@ -241,7 +296,7 @@ class NativeClient:
                 retry_body = body[:4] + bytes((4 | attempts,)) + body[5:]
                 retry_packet = bytes((header,)) + route + identities + encrypt(self.secret, retry_body)
                 self.connection.sendall(kiss(retry_packet))
-                next_retry = time.monotonic() + self.timeout / 3
+                next_retry = time.monotonic() + interval
                 continue
             if not data:
                 raise ValueError("Gateway disconnected; outcome unknown")
@@ -535,9 +590,10 @@ def download(client, limit=None):
 
 
 BULK_API = "Bulk v1 cells=64 bytes=3072 timeout=120"
+PACKED_API = "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3"
 
 
-def bulk_window(client, kind, identifier, base, payload):
+def bulk_window(client, kind, identifier, base, payload, *, packed=False):
     """Only the numbered bytes are repeatable. Never retry a publication."""
     digest = hashlib.sha256(payload).hexdigest()
     header = f"bulk {kind} {identifier} {base} {len(payload)} {digest}"
@@ -547,15 +603,23 @@ def bulk_window(client, kind, identifier, base, payload):
     for attempt in range(5):
         try:
             if isinstance(client, NativeClient):
-                for i in range(count):
-                    if missing & (1 << i):
-                        data = payload[i * CHUNK:(i + 1) * CHUNK]
+                todo = missing
+                while todo:
+                    i = (todo & -todo).bit_length() - 1
+                    run = 1
+                    while packed and run < 3 and todo & (1 << (i + run)):
+                        run += 1
+                    data = payload[i * CHUNK:(i + run) * CHUNK]
+                    if packed:
+                        client.exchange(bytes.fromhex(digest[:16]) + bytes((i, len(data))) + data, part=True)
+                    else:
                         client.exchange(f"part {digest[:16]} {i} {data.hex()}", part=True)
+                    todo &= ~(((1 << run) - 1) << i)
                 reply = client.command(header)
             else:
                 reply = client.post("/admin/command", f"{header} {payload.hex()}")
         except TimeoutError:
-            if attempt == 4:
+            if attempt == 4 or not getattr(client, "retry_commands", True):
                 raise
             # Probe a radio window before sending any parts again.
             missing = 0
@@ -580,17 +644,30 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
     kind = {"source": "wasm" if isinstance(client, RuntimeClient) and
             client.runtime == bot_packages.WASM_RUNTIME else "lua",
             "packet 0": "packet0", "packet 1": "packet1", "cloudroom config": "room", "data": "data"}[prefix]
-    bulk = (isinstance(transport, (NativeClient, WebClient)) and received < len(payload) and
-            transport.command("bulk api") == BULK_API)
-    # Keep a radio flight below the shared modem's transmit queue capacity.
-    cells = (8 if isinstance(transport, NativeClient) else 64) if bulk else 1
+    radio = isinstance(transport, NativeClient)
+    api = None
+    if (radio or isinstance(transport, WebClient)) and received < len(payload):
+        started = time.monotonic()
+        api = transport.command("bulk api")
+        if radio:
+            transport.forward_wait = max(.35, min(4., time.monotonic() - started))
+    packed = radio and api == PACKED_API
+    bulk = packed or api == BULK_API
+    # Direct KISS bursts leave room for the final request. A routed
+    # transmitter yields to each forwarder and can span a storage block.
+    path = getattr(transport, "path", None) if radio else None
+    cells = 64 if bulk else 1
+    if bulk and radio and not (path and path[0] & 63):
+        cells = 24 if packed else 8
     count = (len(payload) + CHUNK - 1) // CHUNK
-    for offset in range(received, len(payload), cells * CHUNK):
-        data = payload[offset:offset + cells * CHUNK]
+    offset = received
+    while offset < len(payload):
+        boundary = (offset // 3072 + 1) * 3072
+        data = payload[offset:min(offset + cells * CHUNK, boundary)]
         index = offset // CHUNK
         end = offset + len(data)
         if bulk:
-            response = bulk_window(transport, kind, identifier, index, data)
+            response = bulk_window(transport, kind, identifier, index, data, packed=packed)
         else:
             command = f"{prefix} chunk {identifier} {index} {data.hex()}"
             for attempt in range(3):
@@ -598,8 +675,9 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
                     response = checked(client, command)
                     break
                 except TimeoutError:
-                    if attempt == 2:
+                    if attempt == 2 or not getattr(transport, "retry_commands", True):
                         raise
+        offset = end
         following = (end + CHUNK - 1) // CHUNK
         if prefix == "source":
             durable = f"ACK {identifier} next={following}"
@@ -1126,6 +1204,8 @@ def main():
         epilog="Global connection options precede the command. Use COMMAND --help for its options.")
     parser.add_argument("--gateway", help="KISS modem host for encrypted RF administration")
     parser.add_argument("--port", type=int, default=8001)
+    parser.add_argument("--via", type=relay_path, metavar="PREFIX[,PREFIX...]",
+                        help="route RF commands through repeater public key prefixes, nearest first")
     parser.add_argument("--target", help="full destination role public key")
     parser.add_argument("--seed-file", type=Path, help="0600 Ed25519 seed file for RF administration")
     parser.add_argument("--password-file", type=Path, help="0600 password file; omit for trusted-key RF login")
@@ -1279,6 +1359,8 @@ def main():
     keygen_parser.add_argument("private_key", type=Path)
     keygen_parser.add_argument("public_key", type=Path)
     args = parser.parse_args()
+    if args.via and (not args.gateway or args.web or args.unix_socket or args.willow_socket):
+        parser.error("--via requires an RF gateway")
     if args.action == "backup":
         node_backup.run(args, parser)
         return
@@ -1375,7 +1457,7 @@ def main():
                 if not args.gateway or not args.target or not args.seed_file or not 1 <= args.timeout <= 180:
                     raise ValueError("RF requires gateway, target, seed-file and timeout 1..180 seconds")
                 client = NativeClient(args.gateway, args.port, args.seed_file, args.target, password, args.timeout,
-                                      tagged=not args.untagged, retry_commands=not args.no_command_retry)
+                                      path=args.via, tagged=not args.untagged, retry_commands=not args.no_command_retry)
         if args.runtime == "wasm":
             client = runtime_client(client, bot_packages.WASM_RUNTIME)
         if args.action == "command":
