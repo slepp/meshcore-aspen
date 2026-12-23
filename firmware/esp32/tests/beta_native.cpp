@@ -326,7 +326,7 @@ static void mast_web_hostname() {
   TestHTTPServer server;
   assert(registerMastWeb(&server) == ESP_OK);
   const std::string name = radio_network::hostname();
-  assert(name == "meshcore-radio-8807b0");
+  assert(name == "meshcore-radio-005301");
   const auto login = [&](const std::string &host, const std::string &origin = "") {
     httpd_req_t r;
     r.body = "mast-pass-12"; r.content_len = r.body.size();
@@ -346,7 +346,7 @@ static void mast_web_hostname() {
   assert(login("meshcore-radio-000000.local") == "403 Forbidden");
   assert(login(name + ".local") == "200 OK");
   assert(login(name) == "200 OK");
-  assert(login("MESHCORE-RADIO-8807B0.LOCAL") == "200 OK");
+  assert(login("MESHCORE-RADIO-005301.LOCAL") == "200 OK");
   assert(login(name + ".local", "http://" + name + ".local") == "200 OK");
   assert(login(name + ".local", "http://meshcore-radio.local") == "403 Forbidden");
   std::cout << "Web Host allow-list accepted the MAC-suffixed hostname\n";

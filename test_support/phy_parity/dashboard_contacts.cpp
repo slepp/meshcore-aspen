@@ -61,7 +61,7 @@ int main() {
   companion.rejected = 3;
   auto &client = companion.clients[1];
   client.connected = client.app_started = true;
-  client.address = 0x0a10015f;
+  client.address = 0xc000025f;
   client.port = 34922;
   client.generation = 9;
   client.protocol_version = 13;
@@ -77,7 +77,7 @@ int main() {
   assert(strstr(json, "\"name\":\"D1\\\"\\\\\\u000a<script>\""));
   assert(strstr(json, "\"type\":2"));
   assert(strstr(json, "\"companion\":{\"listening\":true,\"port\":5000,\"connected\":1,\"capacity\":2,\"rejected\":3"));
-  assert(strstr(json, "\"clients\":[{\"slot\":1,\"address\":\"10.16.1.95\",\"port\":34922,\"generation\":9,\"protocol_version\":13,\"app_started\":true,\"app_name\":\"App \\\"<script>\\\"\"}]"));
+  assert(strstr(json, "\"clients\":[{\"slot\":1,\"address\":\"192.0.2.95\",\"port\":34922,\"generation\":9,\"protocol_version\":13,\"app_started\":true,\"app_name\":\"App \\\"<script>\\\"\"}]"));
   assert(!strstr(json, "eeeeeeee") && !strstr(json, "secret") && !strstr(json, "channel"));
   busy = true;
   companionDashboardContacts(status);

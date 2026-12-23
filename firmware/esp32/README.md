@@ -40,7 +40,7 @@ repeater signals and recent packets. Use **Administration** for settings,
 programs, backups and application updates.
 
 With the repeater signal sampler installed, matching first-byte prefixes share
-one row: `CC`, `CC26` and `CC268A` appear under `CC`. Expand the row to see each
+one row: `CC`, `CCA1` and `CCA1B2` appear under `CC`. Expand the row to see each
 prefix. Means are weighted by the number of stored samples; grouped P95 shows the range
 of individual P95 values. Sparklines track mean SNR while the page is open.
 

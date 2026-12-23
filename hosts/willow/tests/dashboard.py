@@ -79,7 +79,7 @@ class OwnerHealth:
         roles["bot"]["public_key"] = public(9).hex()
         roles["bot"]["packet_reports"] = [{"slot": 0, "name": "repeater_snr",
             "fields": ["mean_db", "rssi_mean_dbm", "samples"],
-            "rows": [{"label": "D12600", "values": [-2.25, -109.5, 12]},
+            "rows": [{"label": "D1C3D4", "values": [-2.25, -109.5, 12]},
                      {"label": 'quote"slash\\', "values": [1.5, -98, 3]}]}]
         self.roles = roles
         roles["observer"]["observer_stats"] = {"observed": 14, "published": 11, "dropped": 1, "queued": 1, "pending": True, "dirty": True, "saving": False, "save_failures": 2, "save_error": -1, "restored": 4, "expired": 3}
@@ -318,7 +318,7 @@ class Dashboard(unittest.TestCase):
                     self.assertEqual(metrics.count(b'\nwillow_modem_received_packets_total '), 1)
                     self.assertIn(b'\nwillow_modem_received_packets_total 42', metrics)
                     self.assertIn(b'\nwillow_modem_temperature_celsius 31.5', metrics)
-                    packet_labels = f'{{device="willow_{public(9).hex()[:16]}",slot="0",report="repeater_snr",label="D12600"}}'.encode()
+                    packet_labels = f'{{device="willow_{public(9).hex()[:16]}",slot="0",report="repeater_snr",label="D1C3D4"}}'.encode()
                     self.assertIn(b'meshcore_packet_mean_db'+packet_labels+b' -2.25', metrics)
                     self.assertIn(b'meshcore_packet_rssi_mean_dbm'+packet_labels+b' -109.5', metrics)
                     self.assertIn(b'meshcore_packet_samples'+packet_labels+b' 12', metrics)

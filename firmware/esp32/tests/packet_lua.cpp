@@ -270,7 +270,7 @@ static void reports() {
   };
   for (unsigned mode = 0; mode < 5; ++mode) {
     std::string values = mode == 1 ? "0/0" : "-2.25";
-    std::string source = "return function() packet.report({name='links',fields={'snr'},rows={{label='D12600',values={" + values + "}}}}) ";
+    std::string source = "return function() packet.report({name='links',fields={'snr'},rows={{label='D1C3D4',values={" + values + "}}}}) ";
     if (mode == 2) source += "error('after report') ";
     source += mode == 4 ? "return packet.DROP end" : "return packet.CONTINUE end";
     PacketLua engine; load(engine, source.c_str()); ReportHost host; Pipeline pipeline(host);

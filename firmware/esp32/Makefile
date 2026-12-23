@@ -398,7 +398,7 @@ syslog-test:
 hostname-test:
 	@mkdir -p $(TEST_BUILD)
 	$(CXX) -std=c++11 -O1 -g -Wall -Wextra -Werror -DARDUINO_ARCH_ESP32 -DMESHCORE_ONCHIP=1 -Itests/seams -I../shared \
-		-DKISS_HOSTNAME='"aspen"' -DEXPECTED_HOSTNAME='"aspen-8807b0"' tests/hostname.cpp -o $(TEST_BUILD)/hostname
+		-DKISS_HOSTNAME='"aspen"' -DEXPECTED_HOSTNAME='"aspen-005301"' tests/hostname.cpp -o $(TEST_BUILD)/hostname
 	$(TEST_BUILD)/hostname
 	$(CXX) -std=c++11 -O1 -g -Wall -Wextra -Werror -DARDUINO_ARCH_ESP32 -DMESHCORE_ONCHIP=1 -Itests/seams -I../shared \
 		-DKISS_HOSTNAME='"aspen"' -DKISS_HOSTNAME_FIXED=1 -DEXPECTED_HOSTNAME='"aspen"' \

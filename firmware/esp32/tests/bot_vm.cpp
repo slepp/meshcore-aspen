@@ -336,7 +336,7 @@ static void registry() {
   const std::string hex = "command('hop','prefix:hex:6','Hex prefix') function hop(p) return p end";
   assert(!strcmp(run(hex, event("!hop d1aB00")).text, "D1AB00"));
   assert(!strcmp(run(hex, event("!hop d")).text, "D"));
-  for (const char *input : {"!hop d1xz", "!hop 0x12", "!hop d126001", "!hop ''"})
+  for (const char *input : {"!hop d1xz", "!hop 0x12", "!hop d1c3d41", "!hop ''"})
     run(hex, event(input), false);
   for (const char *command : {"!hello", "!hello a b", "!hello ''", "!hello 'bad", "!hello 'a'b",
                               "!hello abc\\", "!double 9 true", "!double 1 1", "!double 1.0 true",

@@ -493,7 +493,7 @@ Wasm calls `mp_publish_report(&report, sizeof(report))` with the fixed ABI in
 
 ```lua
 packet.report({name="links", fields={"snr_db"},
-               rows={{label="D12600", values={3.25}}}})
+               rows={{label="D1C3D4", values={3.25}}}})
 ```
 
 Reports permit 16 rows, eight numeric fields and 23-byte names/labels. Report
