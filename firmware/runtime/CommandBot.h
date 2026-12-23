@@ -65,6 +65,7 @@ public:
   // False only when a save was attempted and failed. While cached contacts wait
   // for trusted UTC nothing is written, and a restart drops the unsaved contacts.
   bool flushLearnedState();
+  bool prepareLearnedFlush(bool start);
   bool learnedClockWait() const;
   void targetAliasesCommand(const char *arguments, char *reply, size_t capacity);
   void diagnosticStatus(char *text, size_t capacity) const;

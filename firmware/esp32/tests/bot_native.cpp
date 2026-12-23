@@ -602,6 +602,9 @@ static void command_mesh_experience() {
   f.learn(caller); f.learn(destination); f.learn(outsider);
   assert(f.command(caller, "!plugins").find("Commands: " + std::to_string(BotBuiltinCommandLimit) + " bundled") == 0);
   const auto observed = f.command(caller, "!neighbors");
+  char latest[9];
+  for (unsigned i = 0; i < 4; ++i) snprintf(latest + i * 2, 3, "%02x", outsider.self_id.pub_key[i]);
+  assert(observed.find(latest) != std::string::npos);
   assert(observed.find("Seen 1/3") == 0 && observed.find("heard 0 hops; route unknown") != std::string::npos &&
          observed.find("RSSI") != std::string::npos && observed.find("!neighbors 2") != std::string::npos);
   assert(f.command(caller, "!neighbors 3").find("Seen 3/3") == 0);
@@ -1384,7 +1387,7 @@ static void spiffs_source_loading() {
     BotWorker::Result result;
     assert(f.bot.pollSourceResult(result) &&
            result.operation == BotWorker::Operation::StageFile && result.ok == success);
-    assert(filesystem_test::largestRead <= 256 &&
+    assert(filesystem_test::largestRead <= BotSourceReadBytes &&
            filesystem_test::bytesRead <= BotSourceStageLimit + 1);
     if (error) assert(strstr(result.error, error));
     return result;
@@ -1441,11 +1444,20 @@ static void spiffs_source_loading() {
   auto full = source;
   full.resize(BotSourceStageLimit, ' ');
   write(full);
-  stage(full.size(), true);
-  // 256-byte reads, then one probe for growth.
+  // A progressing full-slot read may take longer than one stalled read.
+  filesystem_test::readDelayMs = 20;
+  const auto progressing = stage(full.size(), true);
+  filesystem_test::readDelayMs = 0;
+  assert(progressing.sourceReadMs > BotSourceReadBudgetMs);
+  // One final byte probe catches growth during validation.
   assert(filesystem_test::bytesRead == BotSourceStageLimit &&
-         filesystem_test::readCalls == BotSourceStageLimit / 256 + 1);
+         filesystem_test::readCalls == (BotSourceStageLimit + BotSourceReadBytes - 1) / BotSourceReadBytes + 1);
   activate(true);
+  filesystem_test::readDelayMs = 100;
+  const auto slow = stage(full.size(), false, "deadline");
+  filesystem_test::readDelayMs = 0;
+  assert(slow.sourceReadMs >= BotSourceReadTotalMs && filesystem_test::bytesRead < full.size());
+  activate(false);
   assert(f.command(peer, "!custom bounded") == "SPIFFS:bounded");
   assert(SPIFFS.exists(BotStagedSourcePath)); // The core never edits installer storage.
   f.bot.stop(); f.start(); f.learn(peer);

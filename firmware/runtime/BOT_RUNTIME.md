@@ -714,11 +714,10 @@ boot; owner `source status` reports the durable journal revision. Modules have
 continuation pages. This is one cooperating Lua namespace,
 not a separate VM or private storage namespace per command.
 
-`!neighbors [1..16]` pages through actual cached signed adverts: display name,
-public-key prefix, advert observation age, received path width/hops, cached
-return-route width/hops and last-hop RF measurement when available. These are
-observations, not a live adjacency scan or a claim that the cached route still
-works. `node.neighbors(page)` yields a bounded dispatcher-produced report;
+`!neighbors [1..16]` lists signed adverts heard over RF, newest first, followed
+by local reflections. Each page shows the name, public-key prefix, age, hops,
+cached return route and last-hop RF measurement when available. A stored
+route can go stale. `node.neighbors(page)` yields a report from the dispatcher and
 the VM never reads the live contact cache. `node.plugins(page)` returns the
 copied active manifest metadata.
 
@@ -3027,8 +3026,9 @@ The transport-independent hook sequence is:
 The loader accepts the three Lua and three Wasm slot paths and the local
 runner's fixed `BotStagedSourcePath`. It opens files read-only, checks the
 advertised limit and exact size, reads at most 1,024 bytes at a time and verifies
-EOF and SHA-256. The read deadline covers open through hashing, 500 ms on
-Aspen and 100 ms on compact profiles. A blocking SDK call can return late.
+EOF and SHA-256. Aspen allows 500 ms between successful reads and two
+seconds from open through hashing. Compact profiles allow 100 ms in total.
+A blocking SDK call can return late.
 For retained Lua, source framing, compilation and declaration checks use
 the aggregate one-second load budget (330 ms on compact profiles). Lua
 chunks and module initializers share 100 ms (50 ms on compact profiles).

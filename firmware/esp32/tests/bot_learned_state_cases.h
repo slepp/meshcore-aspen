@@ -188,25 +188,26 @@ static void learned_state_storage() {
     assert(late.wait(start + ContactRefresh::RefreshMs - 1) == 1);
   }
   uint8_t owner[32]{1}; BotLearnedState cache;
+  using Save = BotLearnedState::Save;
   cache.load(owner); cache.changed(1000);
-  assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, false) && cache.dirty);
+  assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, Save::Periodic) && cache.dirty);
   assert(filesystem_test::files.empty());
   const auto due = 1000 + BotLearnedState::CheckpointMs;
   assert(cache.wait(due, true) == 30000 && cache.wait(due + 30000, true) == 0);
-  assert(cache.save(1000 + BotLearnedState::CheckpointMs, false) && !cache.dirty);
+  assert(cache.save(1000 + BotLearnedState::CheckpointMs, Save::Periodic) && !cache.dirty);
   const auto first = filesystem_test::files;
   cache.data.entries[0].acceptedUtc = 10; cache.changed(400000);
   filesystem_test::writeLimit = 0;
-  assert(!cache.save(400000, true) && cache.dirty && cache.failed);
+  assert(!cache.save(400000, Save::Flush) && cache.dirty && cache.failed);
   assert(filesystem_test::files.at("/command-bot/learned-0") == first.at("/command-bot/learned-0"));
   filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
-  assert(cache.save(400001, false) && cache.dirty); // bounded retry, no tight write loop
-  assert(cache.save(700000, false) && !cache.dirty);
+  assert(cache.save(400001, Save::Periodic) && cache.dirty); // bounded retry, no tight write loop
+  assert(cache.save(400002, Save::Prepare) && !cache.dirty);
   assert(cache.writes == 2 && filesystem_test::files.count("/command-bot/learned-1"));
   assert(filesystem_test::files.size() == 2);
   cache.changed(700001);
   filesystem_test::writeLimit = 48;
-  assert(!cache.save(700002, true));
+  assert(!cache.save(700002, Save::Flush));
   filesystem_test::writeLimit = SIZE_MAX;
   BotLearnedState interrupted; interrupted.load(owner);
   assert(interrupted.data.sequence == 3 && interrupted.data.entries[0].acceptedUtc == 10);

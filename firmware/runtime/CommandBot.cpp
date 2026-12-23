@@ -734,10 +734,12 @@ struct CommandBot::Core : mesh::Mesh {
       }
     }
   }
-  bool checkpointLearned(bool force = false) {
-    learned.finish(force);
-    if (!learned.dirty || (!force && learned.wait(millis(), owner.deploymentBusy_))) return true;
-    if (learnedRemaining) return !force; // Never replace a partially restored snapshot.
+  using Save = BotLearnedState::Save;
+  bool checkpointLearned(Save mode = Save::Periodic) {
+    learned.finish(mode == Save::Flush);
+    if (!learned.dirty || learned.busy() ||
+        (mode == Save::Periodic && learned.wait(millis(), owner.deploymentBusy_))) return true;
+    if (learnedRemaining) return mode != Save::Flush; // Never replace a partially restored snapshot.
     const auto profile = owner.radio_.configuration();
     learned.data.frequency = profile.freq_hz; learned.data.bandwidth = profile.bw_hz;
     learned.data.sf = profile.sf; learned.data.cr = profile.cr;
@@ -754,7 +756,7 @@ struct CommandBot::Core : mesh::Mesh {
         entry.routeUtc = contact.routeUtc;
       }
     }
-    return learned.save(millis(), force);
+    return learned.save(millis(), mode);
   }
   void onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id,
                     uint32_t timestamp, const uint8_t *data, size_t size) override {
@@ -816,13 +818,25 @@ struct CommandBot::Core : mesh::Mesh {
   }
   void neighbors(unsigned page, char *text, size_t capacity) const {
     unsigned count = 0;
-    const Contact *selected = nullptr;
-    for (const auto &contact : contacts) if (contact.used && contact.observed) {
-      if (++count == page) selected = &contact;
+    const uint32_t now = millis();
+    const Contact *seen[sizeof(contacts) / sizeof(contacts[0])];
+    // Insert the small contact cache in order, keeping ties in slot order.
+    // Local reflections carry no RF measurement and follow over-air adverts.
+    for (const auto &contact : contacts) {
+      if (!contact.used || !contact.observed) continue;
+      unsigned i = count++;
+      while (i) {
+        const auto &prev = *seen[i - 1];
+        if (prev.local != contact.local ? contact.local :
+            now - prev.observedAt <= now - contact.observedAt) break;
+        seen[i] = &prev;
+        --i;
+      }
+      seen[i] = &contact;
     }
     if (!count && page == 1) { snprintf(text, capacity, "No adverts heard"); return; }
-    if (!selected) { snprintf(text, capacity, "Error: neighbors has %u pages", count); return; }
-    const auto &c = *selected;
+    if (!page || page > count) { snprintf(text, capacity, "Error: neighbors has %u pages", count); return; }
+    const auto &c = *seen[page - 1];
     char key[9], rx[16] = "direct", route[20] = "unknown", signal[44] = "RF unmeasured";
     for (unsigned i = 0; i < 4; ++i) snprintf(key + 2 * i, 3, "%02x", c.id.pub_key[i]);
     if (c.observedWidth) snprintf(rx, sizeof(rx), "%u hops", c.observedHops);
@@ -833,11 +847,11 @@ struct CommandBot::Core : mesh::Mesh {
     char next[32]{};
     if (page < count) snprintf(next, sizeof(next), "; !neighbors %u", page + 1);
     const int size = snprintf(text, capacity, "Seen %u/%u %.20s %s; age %us; heard %s; route %s; %s%s",
-             page, count, c.name, key, unsigned(millis() - c.observedAt) / 1000,
+             page, count, c.name, key, unsigned(now - c.observedAt) / 1000,
              rx, route, signal, next);
     if (size >= int(capacity))
       snprintf(text, capacity, "Seen %u/%u %s; age %us; heard %s; route %s%s",
-               page, count, key, unsigned(millis() - c.observedAt) / 1000, rx, route, next);
+               page, count, key, unsigned(now - c.observedAt) / 1000, rx, route, next);
   }
   bool recoverContacts(const uint8_t *hash) {
     if (!owner.contactLookup_ ||
@@ -3702,13 +3716,22 @@ void CommandBot::radioPolicyCommand(const char *command, char *reply, size_t cap
                                   "Saved native command policy; applied on next bot startup");
 }
 bool CommandBot::learnedClockWait() const { return core_ && core_->learnedClockBlocked && core_->learned.dirty; }
+bool CommandBot::prepareLearnedFlush(bool start) {
+  if (!core_) return true;
+  core_->learned.finish(false);
+  if (start && core_->learned.dirty && !core_->learned.busy()) {
+    core_->expireLearned(true);
+    if (!learnedClockWait()) core_->checkpointLearned(Core::Save::Prepare);
+  }
+  return !core_->learned.busy();
+}
 bool CommandBot::flushLearnedState() {
   // Time can arrive between the last dispatch and a restart. Date recent
   // observations and finish restoring the snapshot before deciding to save.
   if (core_ && core_->learned.dirty) core_->expireLearned(true);
   // Saved records stay quarantined until trusted UTC arrives, so there is nothing
   // safe to write. A restart or update must not be refused for that.
-  return !core_ || learnedClockWait() || core_->checkpointLearned(true);
+  return !core_ || learnedClockWait() || core_->checkpointLearned(Core::Save::Flush);
 }
 void CommandBot::stop() {
   if (core_ && !flushLearnedState()) fault("Learned contacts checkpoint failed before bot stop");

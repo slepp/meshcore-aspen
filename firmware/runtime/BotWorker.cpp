@@ -1763,6 +1763,12 @@ bool BotWorker::loadStagedFile() {
   auto &s = *storage_;
   s.stagedSize = 0;
   const uint32_t started = millis();
+  uint32_t progress = started;
+  const auto expired = [&] {
+    const uint32_t now = millis();
+    return control_->stopping || uint32_t(now - started) >= BotSourceReadTotalMs ||
+           uint32_t(now - progress) >= BotSourceReadBudgetMs;
+  };
   auto file = SPIFFS.open(s.filePath, "r");
   const auto fail = [&](const char *message) {
     file.close();
@@ -1777,17 +1783,16 @@ bool BotWorker::loadStagedFile() {
   s.staged.reset(new (std::nothrow) char[s.fileSize + 1]);
   if (!s.staged) return fail("Lua source recovery buffer unavailable; active source unchanged");
 #endif
+  if (expired()) return fail("Command source read deadline exceeded");
   for (size_t offset = 0; offset < s.fileSize;) {
-    if (control_->stopping || uint32_t(millis() - started) >= BotSourceReadBudgetMs)
-      return fail("Command source read deadline exceeded");
     const size_t remaining = s.fileSize - offset;
-    const size_t chunk = std::min(remaining, size_t(1024));
+    const size_t chunk = std::min(remaining, BotSourceReadBytes);
     if (file.read(reinterpret_cast<uint8_t *>(s.stagedText() + offset), chunk) != chunk)
       return fail("Command source SPIFFS read incomplete");
+    if (expired()) return fail("Command source read deadline exceeded");
+    progress = millis();
     offset += chunk;
   }
-  if (control_->stopping || uint32_t(millis() - started) >= BotSourceReadBudgetMs)
-    return fail("Command source read deadline exceeded");
   if (file.read() != -1)
     return fail("Command source file grew during read");
   file.close();
@@ -1797,7 +1802,7 @@ bool BotWorker::loadStagedFile() {
   if (memcmp(digest, s.fileSha256, sizeof(digest)))
     return fail("Command source SHA-256 does not match manifest");
   s.result.sourceReadMs = uint32_t(millis() - started);
-  if (control_->stopping || s.result.sourceReadMs >= BotSourceReadBudgetMs)
+  if (expired())
     return fail("Command source read deadline exceeded");
   s.staged[s.fileSize] = 0;
   s.stagedSize = s.fileSize;

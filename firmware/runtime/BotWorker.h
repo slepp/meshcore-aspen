@@ -19,8 +19,10 @@
 
 namespace onchip {
 constexpr char BotStagedSourcePath[] = "/command-bot/staged.lua";
-// Covers the staged-file read and its SHA-256.
+// Bound a stalled filesystem independently of a large, progressing read.
 constexpr uint32_t BotSourceReadBudgetMs = ONCHIP_BOT_COMPACT_PROFILE ? 100 : 500;
+constexpr uint32_t BotSourceReadTotalMs = ONCHIP_BOT_COMPACT_PROFILE ? 100 : 2000;
+constexpr size_t BotSourceReadBytes = 1024;
 inline const char *botSourceSlot(bool wasm, uint8_t slot) {
   static const char *const paths[][3] = {
     {"/command-bot/a.lua", "/command-bot/b.lua", "/command-bot/c.lua"},

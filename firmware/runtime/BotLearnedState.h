@@ -125,9 +125,17 @@ public:
     (void)wait;
 #endif
   }
-  bool save(uint32_t now, bool force) {
-    finish(force);
-    if (!dirty || (!force && wait(now))) return true;
+  enum class Save { Periodic, Prepare, Flush };
+  bool busy() const {
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    return writer_.busy();
+#else
+    return false;
+#endif
+  }
+  bool save(uint32_t now, Save mode) {
+    finish(mode == Save::Flush);
+    if (!dirty || busy() || (mode == Save::Periodic && wait(now))) return true;
     attempted_ = true; attemptedAt = now;
     const uint32_t started = millis();
     data.magic = 0x424c5331; data.version = 1; data.sequence = ++sequence_;
@@ -136,7 +144,7 @@ public:
     // New changes during the write set dirty again and survive completion.
     dirty = false;
 #if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
-    if (!force) {
+    if (mode != Save::Flush) {
       auto *copy = allocateRoleStorage<Checkpoint>("bot contact snapshot");
       if (copy) { copy->snapshot = data; copy->target = target; }
       if (!writer_.start(copy)) return completed(target, false, 0);
