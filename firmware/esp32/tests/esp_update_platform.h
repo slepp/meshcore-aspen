@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <stdint.h>
+#include <cassert>
 #include <stddef.h>
 #include <string>
 #include <map>
@@ -34,6 +35,7 @@ inline int httpd_req_recv(httpd_req_t *r, char *out, size_t size) {
   size_t end = r->data.size() < r->stop ? r->data.size() : r->stop;
   if (r->offset >= end) return 0;
   size = size < end - r->offset ? size : end - r->offset;
+  if (size > 48) size = 48; // TCP can split any flash block.
   memcpy(out, r->data.data() + r->offset, size); r->offset += size; return size;
 }
 constexpr unsigned MALLOC_CAP_INTERNAL = 1 << 11, MALLOC_CAP_8BIT = 1 << 2;
@@ -93,6 +95,8 @@ inline int esp_ota_begin(const esp_partition_t *p, size_t n, unsigned *h) {
   ++begins; written.clear(); *h = 1; return n <= p->size ? 0 : -1;
 }
 inline int esp_ota_write(unsigned, const uint8_t *p, size_t n) {
+  assert(n && n <= 4096);
+  assert(written.size() % 4096 == 0);
   if (onWrite) onWrite();
   if (failWrite) return -1;
   written.insert(written.end(), p, p + n); return 0;

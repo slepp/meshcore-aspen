@@ -1426,7 +1426,7 @@ does not grant longer-running commands or additional I/O authority.
 
 | Stage | Default bound / accounting |
 | --- | --- |
-| Download, upload and source-file copy | Transport/storage deadlines, outside the VM phase counters |
+| Download, upload and source-file verification | Transport/storage deadlines, outside the VM phase counters |
 | Compile/load installed source | One second aggregate; `loadUs`; compact profiles use 330 ms for installed sources |
 | Initialize declarations, modules and source state | 100 ms aggregate (50 ms compact); `initUs` |
 | Invoke cached handlers and resume runnable work | 100 ms cumulative per command (20 ms compact); `invokeUs`; no recompile |
@@ -3014,12 +3014,11 @@ transport-independent and are not themselves authorization boundaries.
 
 The transport-independent hook sequence is:
 
-1. Authenticate/authorize the operation, bind target/generation/hash, enforce
-   upload limits and finish writing **uncompressed** source to SPIFFS
-   `BotStagedSourcePath` (`/command-bot/staged.lua`). Flush and close the file;
-   keep it immutable until staging completes.
-2. Call `stageSourceFile(expectedSize, expectedSha256)`, supplying the exact
-   uncompressed byte count and 32-byte SHA-256 from authenticated metadata.
+1. Authenticate the operation, check the target and generation, and write the
+   uncompressed source to the free deployment slot. Keep the file immutable
+   until validation and publication finish.
+2. Call `stageSourceFile(size, sha256, publication, path)` with a path from
+   `botSourceSlot(wasm, slot)` and the expected 32-byte digest.
    This enqueues the file read and compile/init validation on the bot worker.
    Call `pollSourceResult(result)` after `loop()` reports completion; its
    operation is `StageFile`, with `sourceReadMs` separate from VM timing.
@@ -3028,13 +3027,11 @@ The transport-independent hook sequence is:
    admitted staging job invalidates any earlier candidate; it does not replace
    the active source.
 
-The loader only opens that fixed path, read-only, on the existing mounted
-SPIFFS. It never mounts/formats storage, writes files, or selects arbitrary
-paths. It checks 1..4,096 bytes and the exact file size before reading, uses
-at most 256-byte reads into the existing staging buffer, checks EOF and the
-digest, and rejects incomplete reads, changed content, growth, and late
-results. A separate 100 ms source-read deadline covers opening, reading,
-closing and hashing; individual SDK filesystem calls are not preemptible.
+The loader accepts the three Lua and three Wasm slot paths and the local
+runner's fixed `BotStagedSourcePath`. It opens files read-only, checks the
+advertised limit and exact size, reads at most 256 bytes at a time and verifies
+EOF and SHA-256. The read deadline covers open through hashing, 500 ms on
+Aspen and 100 ms on compact profiles. A blocking SDK call can return late.
 Compilation then uses the same independent phase budgets as RAM staging:
 one-second aggregate load (330 ms on compact profiles) followed by at most 100 ms initialization (50 ms compact); retained
 teardown runs no script finalizers.

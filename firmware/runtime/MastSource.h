@@ -8,6 +8,7 @@ bool mastRecord(const char *key, void *data, size_t size, bool write, bool &pres
 #endif
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "BotWorker.h"
+#include "TransferBlock.h"
 
 namespace onchip {
 struct MastPackageMetadata {
@@ -35,7 +36,9 @@ private:
   bool wasmJournalBlocked_ = false;
   MastSource *wasmSource_ = nullptr;
   const char *slotPath(uint8_t slot) const;
-  const char *uploadPath() const;
+  uint8_t freeSlot() const;
+  const char *uploadPath() const { return slotPath(freeSlot()); }
+  TransferBlock buffer_;
   const char *journalKey() const;
   size_t bundledSize() const;
   size_t sourceLimit() const { return wasmRuntime_ ? BotWasmPackageLimit : BotLuaSourceLimit; }
@@ -58,9 +61,7 @@ private:
   BotWorker &validator();
   bool pollValidation(BotWorker::Result &result);
   void stopValidation() {}
-  char copyFrom_[32]{}, copyTo_[32]{};
-  size_t copySize_ = 0;
-  uint32_t copyDeadline_ = 0;
+  uint32_t admissionDeadline_ = 0;
 #else
   BotWorker validator_;
   BotWorker &validator() { return validator_; }
@@ -68,10 +69,9 @@ private:
   void stopValidation() { validator_.stop(); }
 #endif
   enum class Phase {
-    Idle, CopyCandidate, Validating, AwaitPublication, CopyDurable, Commit,
-    CopyLive, AwaitStageLive, StageLive, ActivateLive, AwaitCopy, Recover
+    Idle, CheckCandidate, Validating, AwaitPublication, Commit,
+    StageLive, ActivateLive, Recover
   } phase_ = Phase::Idle;
-  Phase copyPhase_ = Phase::Idle;
   uint8_t candidate_ = Bundled;
   bool livePending_ = false;
   bool sealed_ = false;
@@ -84,8 +84,7 @@ private:
   bool publicationDurable_ = false;
   bool offlinePublication_ = false;
   char outcome_[192] = "bundled source";
-  bool prepareFile(uint8_t slot, Phase phase);
-  bool startCopy(const char *from, const char *to, size_t size, Phase phase);
+  void queueValidation(uint8_t candidate);
   bool startValidation(uint8_t candidate);
   bool metadata(uint8_t slot, MastPackageMetadata &value, char *error, size_t capacity) const;
   bool compatible(const MastPackageMetadata &active, const MastPackageMetadata &candidate,

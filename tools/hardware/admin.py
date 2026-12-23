@@ -193,7 +193,7 @@ class NativeClient:
         # The modem queues KISS data frames in arrival order, before the next command.
         self.connection.sendall(kiss(packet))
 
-    def exchange(self, text, login=False, room=False):
+    def exchange(self, text, login=False, room=False, *, part=False):
         self.timestamp = max(self.timestamp + 1, int(time.time()))
         if not 0 < self.timestamp <= 0xffffffff:
             raise ValueError("Native timestamp exhausted")
@@ -202,7 +202,7 @@ class NativeClient:
             stream.write(str(self.timestamp))
             stream.flush()
             os.fsync(stream.fileno())
-        prefix = "" if login or not self.tagged else f"{self.tag:016x}|"
+        prefix = "" if login or part or not self.tagged else f"{self.tag:016x}|"
         self.tag = (self.tag + 1) % (1 << 64)
         wire_text = (prefix + text).encode("ascii")
         if len(wire_text) > (15 if login else 162):
@@ -218,6 +218,8 @@ class NativeClient:
         if len(packet) > 255:
             raise ValueError("Native packet capacity exceeded")
         self.connection.sendall(kiss(packet))
+        if part:
+            return
         deadline = time.monotonic() + self.timeout
         attempts = 0
         retry_limit = 2 if getattr(self, "retry_commands", True) else 0
@@ -532,6 +534,102 @@ def download(client, limit=None):
     return bytes(source)
 
 
+BULK_API = "Bulk v1 cells=64 bytes=3072 timeout=120"
+
+
+def bulk_window(client, kind, identifier, base, payload):
+    """Only the numbered bytes are repeatable. Never retry a publication."""
+    digest = hashlib.sha256(payload).hexdigest()
+    header = f"bulk {kind} {identifier} {base} {len(payload)} {digest}"
+    count = (len(payload) + CHUNK - 1) // CHUNK
+    full = (1 << count) - 1
+    missing = full
+    for attempt in range(5):
+        try:
+            if isinstance(client, NativeClient):
+                for i in range(count):
+                    if missing & (1 << i):
+                        data = payload[i * CHUNK:(i + 1) * CHUNK]
+                        client.exchange(f"part {digest[:16]} {i} {data.hex()}", part=True)
+                reply = client.command(header)
+            else:
+                reply = client.post("/admin/command", f"{header} {payload.hex()}")
+        except TimeoutError:
+            if attempt == 4:
+                raise
+            # Probe a radio window before sending any parts again.
+            missing = 0
+            continue
+        if reply == f"RESEND {digest[:16]}":
+            missing = full
+            continue
+        match = re.fullmatch(r"MISS " + digest[:16] + r" ([0-9a-f]{16})", reply)
+        if match:
+            missing = int(match[1], 16)
+            if not 0 < missing <= full:
+                raise ValueError("Invalid missing-cell bitmap")
+            continue
+        if reply.startswith("Error:"):
+            raise ValueError(reply)
+        return reply
+    raise TimeoutError(f"Block at cell {base} incomplete after five exchanges; resume the upload")
+
+
+def transfer(client, prefix, identifier, payload, received, progress=None):
+    transport = client.client if isinstance(client, RuntimeClient) else client
+    kind = {"source": "wasm" if isinstance(client, RuntimeClient) and
+            client.runtime == bot_packages.WASM_RUNTIME else "lua",
+            "packet 0": "packet0", "packet 1": "packet1", "cloudroom config": "room", "data": "data"}[prefix]
+    bulk = (isinstance(transport, (NativeClient, WebClient)) and received < len(payload) and
+            transport.command("bulk api") == BULK_API)
+    # Keep a radio flight below the shared modem's transmit queue capacity.
+    cells = (8 if isinstance(transport, NativeClient) else 64) if bulk else 1
+    count = (len(payload) + CHUNK - 1) // CHUNK
+    for offset in range(received, len(payload), cells * CHUNK):
+        data = payload[offset:offset + cells * CHUNK]
+        index = offset // CHUNK
+        end = offset + len(data)
+        if bulk:
+            response = bulk_window(transport, kind, identifier, index, data)
+        else:
+            command = f"{prefix} chunk {identifier} {index} {data.hex()}"
+            for attempt in range(3):
+                try:
+                    response = checked(client, command)
+                    break
+                except TimeoutError:
+                    if attempt == 2:
+                        raise
+        following = (end + CHUNK - 1) // CHUNK
+        if prefix == "source":
+            durable = f"ACK {identifier} next={following}"
+            if response == durable:
+                if progress:
+                    progress(f"Durable chunk {following}/{count}")
+            elif response != durable + " buffered" or following == count:
+                raise ValueError("Chunk not durably acknowledged")
+        elif prefix == "data":
+            if response != f"RECEIVED {end}":
+                raise ValueError("Bot-data upload acknowledgement mismatch")
+        else:
+            name = "Cloud room" if kind == "room" else "Packet"
+            if response not in (f"{name} chunk saved received={end}", f"{name} chunk buffered received={end}"):
+                raise ValueError(f"{name} chunk was not acknowledged at the expected offset")
+
+
+def source_finished(status):
+    state = re.search(r"\bstate=(pending|failed|active|saved);", status)
+    if state:
+        if state[1] == "failed":
+            raise ValueError(status)
+        return state[1] in ("active", "saved")
+    if "live retry pending" in status:
+        return False
+    if "Error:" in status:
+        raise ValueError(status)
+    return "durably saved and active" in status or "bot disabled" in status
+
+
 def install(client, source, progress=print, expected_base_hash=None):
     if expected_base_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", expected_base_hash):
         raise ValueError("Source commit base requires a complete lowercase SHA256")
@@ -561,28 +659,13 @@ def install(client, source, progress=print, expected_base_hash=None):
     next_chunk = int(match[1])
     if next_chunk > (len(source) + CHUNK - 1) // CHUNK:
         raise ValueError("Invalid resume position")
-    for index in range(next_chunk, (len(source) + CHUNK - 1) // CHUNK):
-        data = source[index * CHUNK:(index + 1) * CHUNK]
-        command = f"source chunk {identifier} {index} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, command)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-                # Repeating this exact numbered chunk cannot reapply a mutation.
-        if response != f"ACK {identifier} next={index + 1}":
-            raise ValueError("Chunk not durably acknowledged")
-        progress(f"Durable chunk {index + 1}/{(len(source) + CHUNK - 1) // CHUNK}")
+    transfer(client, "source", identifier, source, next_chunk * CHUNK, progress)
     base = " " + expected_base_hash if expected_base_hash else ""
     progress(checked(client, f"source commit {identifier}{base}"))
     for _ in range(20):
         time.sleep(.5)
         status = checked(client, "source status")
-        if "Error:" in status:
-            raise ValueError(status)
-        if "durably saved and active" in status or "bot disabled" in status:
+        if source_finished(status):
             if not checked(client, "source hash").startswith("SHA256 " + digest + " "):
                 raise ValueError("A different source is selected; installation was superseded")
             progress(status)
@@ -615,18 +698,7 @@ def install_packet(client, slot, source, progress=print):
     received = int(match[1])
     if received > len(source) or (received != len(source) and received % CHUNK):
         raise ValueError("Invalid packet upload resume offset")
-    for offset in range(received, len(source), CHUNK):
-        data = source[offset:offset + CHUNK]
-        text = f"{prefix} chunk {identifier} {offset // CHUNK} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, text)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-        if response != f"Packet chunk saved received={offset + len(data)}":
-            raise ValueError("Packet chunk was not acknowledged at the expected offset")
+    transfer(client, prefix, identifier, source, received)
     try:
         progress(checked(client, f"{prefix} commit {identifier}"))
     except (TimeoutError, socket.timeout):
@@ -824,18 +896,7 @@ def configure_cloudroom(client, content, progress=print):
     received = int(match[1]) if match else -1
     if not 0 <= received <= len(record) or (received != len(record) and received % CHUNK):
         raise ValueError("Invalid cloud room upload resume offset")
-    for offset in range(received, len(record), CHUNK):
-        data = record[offset:offset + CHUNK]
-        command = f"cloudroom config chunk {identifier} {offset // CHUNK} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, command)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-        if response != f"Cloud room chunk saved received={offset + len(data)}":
-            raise ValueError("Cloud room chunk was not acknowledged at the expected offset")
+    transfer(client, "cloudroom config", identifier, record, received)
     try:
         response = checked(client, f"cloudroom config commit {identifier}")
     except (TimeoutError, socket.timeout):
@@ -902,9 +963,7 @@ def wait_for_source_change(client, previous_hash, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         status = checked(client, "source status")
-        if "Error:" in status:
-            raise ValueError(status)
-        if "durably saved and active" in status or "bot disabled" in status:
+        if source_finished(status):
             current = checked(client, "source hash")
             if current.startswith("SHA256 ") and current.split()[1] != previous_hash:
                 return status, current
@@ -1027,10 +1086,7 @@ def data_restore(client, data, no_rearm=False):
     ident = digest[:16]
     if checked(client, f"data begin {ident} {digest}") != f"UPLOADING {ident} bytes={DATA_LIMIT}":
         raise ValueError("Bot-data upload was not admitted")
-    for offset in range(0, len(data), CHUNK):
-        reply = checked(client, f"data chunk {ident} {offset // CHUNK} {data[offset:offset + CHUNK].hex()}")
-        if reply != f"RECEIVED {min(offset + CHUNK, len(data))}":
-            raise ValueError("Bot-data upload acknowledgement mismatch")
+    transfer(client, "data", ident, data, 0)
     if checked(client, f"data stage {ident}") != f"PENDING {ident}":
         raise ValueError("Bot-data validation was not admitted")
     if data_wait(client, "STAGED") != f"STAGED {ident}":

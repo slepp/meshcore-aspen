@@ -715,7 +715,7 @@ struct CommandBot::Core : mesh::Mesh {
     }
   }
   bool checkpointLearned(bool force = false) {
-    if (!learned.dirty || (!force && learned.wait(millis()))) return true;
+    if (!learned.dirty || (!force && learned.wait(millis(), owner.deploymentBusy_))) return true;
     if (learnedPending) return !force; // Wait for UTC before replacing quarantined records.
     const auto profile = owner.radio_.configuration();
     learned.data.frequency = profile.freq_hz; learned.data.bandwidth = profile.bw_hz;
@@ -3673,8 +3673,8 @@ uint32_t CommandBot::hostWaitMs() const {
   if (!core_) return UINT32_MAX;
   if (radio_.hasBufferedEvents() || worker_.ownerWorkPending()) return 0;
   const uint32_t now = millis();
-  uint32_t wait = core_->packets.nextInboundWait(now);
-  if (!core_->learnedPending) wait = std::min(wait, core_->learned.wait(now));
+  uint32_t wait = std::min(core_->packets.nextInboundWait(now), worker_.dataUploadWait(now));
+  if (!core_->learnedPending) wait = std::min(wait, core_->learned.wait(now, deploymentBusy_));
   if (core_->initializing && core_->initializationRetryAt)
     botEarlier(wait, now, core_->initializationRetryAt);
   for (const auto &job : core_->invocations) if (job.used) {
@@ -3740,6 +3740,7 @@ void CommandBot::loop() {
     if (epoch <= 4102444800u) rtc_.synchronize(static_cast<uint32_t>(epoch));
   }
   rtc_.tick();
+  worker_.expireDataUpload(now);
   core_->expireLearned();
   core_->checkpointLearned();
   if (core_->initializing && core_->initializationRetryAt &&
@@ -4458,16 +4459,17 @@ const CommandBot::Counters &CommandBot::counters() const {
   static const Counters empty;
   return core_ ? core_->stats : empty;
 }
-bool CommandBot::stageSource(const char *source, size_t size) {
+bool CommandBot::stageSource(const char *source, size_t size, uint32_t publication) {
   if (!core_ || core_->sourceResultReady ||
-      !worker_.stage(source, size)) {
+      !worker_.stage(source, size, publication)) {
     fault("Command staging busy/invalid source size"); return false;
   }
   return true;
 }
-bool CommandBot::stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication) {
+bool CommandBot::stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication,
+                                 const char *path) {
   if (!core_ || core_->sourceResultReady ||
-      !worker_.stageFile(expectedSize, expectedSha256, publication)) {
+      !worker_.stageFile(expectedSize, expectedSha256, publication, path)) {
     fault("Command file staging busy/invalid manifest"); return false;
   }
   return true;

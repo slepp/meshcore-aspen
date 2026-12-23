@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "PacketPipeline.h"
+#include "TransferBlock.h"
 #include <stddef.h>
 
 namespace onchip {
 constexpr size_t PacketProgramSourceLimit = 16384;
-constexpr uint8_t PacketProgramEmpty = 3, PacketProgramUpload = 3;
+constexpr uint8_t PacketProgramEmpty = 3;
 enum class PacketProgramRuntime : uint8_t { Lua, Wasm };
 struct PacketProgramSource {
   uint32_t size = 0;
@@ -26,8 +27,7 @@ public:
   virtual bool journal(uint8_t slot, PacketProgramRecord &, bool write) = 0;
   virtual bool read(uint8_t slot, uint8_t file, size_t offset,
                     uint8_t *output, size_t size) = 0;
-  virtual bool truncate(uint8_t slot, uint8_t file) = 0;
-  virtual bool append(uint8_t slot, uint8_t file, const uint8_t *, size_t) = 0;
+  virtual bool writeBlock(uint8_t slot, uint8_t file, size_t offset, const uint8_t *, size_t) = 0;
   virtual bool length(uint8_t slot, uint8_t file, size_t &) = 0;
   virtual void digest(const uint8_t *, size_t, uint8_t output[32]) = 0;
   virtual void report(uint8_t slot, const char *) = 0;
@@ -41,8 +41,7 @@ PacketProgram *makePacketVmProgram();
 class PacketProgramLoader {
 public:
   struct Request {
-    uint8_t slot = 0, from = 0, to = 0;
-    bool copy = false;
+    uint8_t slot = 0, file = 0;
     PacketProgramSource source;
   };
   struct Result {
@@ -68,6 +67,8 @@ class PacketPrograms {
       char id[17]{};
       PacketProgramSource source;
       uint32_t received = 0;
+      uint8_t file = 0;
+      TransferBlock buffer;
     } upload;
     packet_engine::Decision process(const packet_engine::Metadata &m, packet_engine::Call &c) override {
       return program ? program->process(m, c) : packet_engine::Decision::Continue;
@@ -83,7 +84,7 @@ class PacketPrograms {
   static bool valid(const PacketProgramRecord &);
   packet_engine::Budget budget(uint8_t, const PacketProgramRecord &) const;
   void fail(uint8_t, const char *, bool seal = false);
-  bool start(uint8_t, const PacketProgramRecord &, uint8_t from, bool copy, bool boot);
+  bool start(uint8_t, const PacketProgramRecord &, bool boot);
   bool save(uint8_t, const PacketProgramRecord &);
 public:
   PacketPrograms(packet_engine::Pipeline &p, PacketProgramStore &s, PacketProgramLoader &l)
@@ -93,6 +94,7 @@ public:
   ~PacketPrograms();
   bool begin();
   void service();
+  uint32_t uploadWaitMs() const;
   void command(const char *, char *, size_t);
 };
 } // namespace onchip

@@ -196,7 +196,7 @@ target the bot. Nicknames do **not** create individual or owner authority.
 | `@cancel` | Cancel active native jobs, service completion, collect replies. Does not erase durable timers. |
 | `@fault storage`, `@fault commit`, `@fault off` | Inject NVS read/commit failures or clear them. `commit` can produce an unknown mutation outcome. |
 | `@duplicate` | Redeliver the next exact encrypted command packet; native dedup prevents a second invocation. |
-| `@install PATH` | Run native MastSource begin/chunk/commit, verified copy, validation, durable journal commit and activation. A rejected candidate retains the previous durable source; inspect status for partial or uncertain outcomes. |
+| `@install PATH` | Run native MastSource begin/chunk/commit, in-place validation, durable journal commit and activation. A rejected candidate retains the previous durable source; inspect status for partial or uncertain outcomes. |
 | `@source status` / `@source hash` | Inspect the native deployment journal and selected source hash. |
 | `@source cancel` | Cancel a failed or partial upload before installing different bytes. |
 | `@source rollback` / `@source remove` / `@source retry` | Start the native previous-source/bundled-source/live-recovery transaction. Acceptance is not activation: use `@pump 800` and inspect `@source status` before relying on it. |

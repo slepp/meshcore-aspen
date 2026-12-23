@@ -62,13 +62,12 @@ struct PacketProgramWorker::Impl {
     const uint64_t started = clockUs();
     constexpr uint64_t InstallDeadlineUs = 2000000;
     const size_t size = r.source.size;
-    if (r.slot >= packet_engine::EngineLimit || r.from > PacketProgramUpload ||
-        r.to >= PacketProgramEmpty || !size || size > PacketProgramSourceLimit ||
+    if (r.slot >= packet_engine::EngineLimit || r.file >= PacketProgramEmpty || !size || size > PacketProgramSourceLimit ||
         unsigned(r.source.runtime) > unsigned(PacketProgramRuntime::Wasm)) {
       fail("packet loader request invalid"); return;
     }
     size_t actual;
-    if (!store.length(r.slot, r.from, actual) || actual != size) {
+    if (!store.length(r.slot, r.file, actual) || actual != size) {
       fail("packet source file size differs from saved size"); return;
     }
 #ifdef ARDUINO_ARCH_ESP32
@@ -79,7 +78,7 @@ struct PacketProgramWorker::Impl {
     std::unique_ptr<uint8_t[]> source(new (std::nothrow) uint8_t[size]);
 #endif
     if (!source) { fail("packet source memory allocation failed"); return; }
-    if (!store.read(r.slot, r.from, 0, source.get(), size)) {
+    if (!store.read(r.slot, r.file, 0, source.get(), size)) {
       fail("packet source read failed"); return;
     }
     if (clockUs() - started > InstallDeadlineUs) {
@@ -93,19 +92,6 @@ struct PacketProgramWorker::Impl {
     if (!result.program) { fail("packet runtime memory allocation failed"); return; }
     if (!result.program->load(r.source.runtime, source.get(), size,
                               result.error, sizeof(result.error))) return;
-    if (r.copy) {
-      if (!store.truncate(r.slot, r.to) || !store.append(r.slot, r.to, source.get(), size)) {
-        fail("packet durable source write failed"); return;
-      }
-      if (!store.length(r.slot, r.to, actual) || actual != size ||
-          !store.read(r.slot, r.to, 0, source.get(), size)) {
-        fail("packet durable source readback failed"); return;
-      }
-      store.digest(source.get(), size, digest);
-      if (memcmp(digest, r.source.hash, sizeof(digest))) {
-        fail("packet durable source readback SHA256 differs"); return;
-      }
-    }
     if (clockUs() - started > InstallDeadlineUs) { fail("packet installation exceeded 2 s"); return; }
     result.ok = true;
   }

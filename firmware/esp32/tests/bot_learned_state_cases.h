@@ -126,6 +126,8 @@ static void learned_state_storage() {
   cache.load(owner); cache.changed(1000);
   assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, false) && cache.dirty);
   assert(filesystem_test::files.empty());
+  const auto due = 1000 + BotLearnedState::CheckpointMs;
+  assert(cache.wait(due, true) == 30000 && cache.wait(due + 30000, true) == 0);
   assert(cache.save(1000 + BotLearnedState::CheckpointMs, false) && !cache.dirty);
   const auto first = filesystem_test::files;
   cache.data.entries[0].acceptedUtc = 10; cache.changed(400000);
@@ -136,6 +138,14 @@ static void learned_state_storage() {
   assert(cache.save(400001, false) && cache.dirty); // bounded retry, no tight write loop
   assert(cache.save(700000, false) && !cache.dirty);
   assert(cache.writes == 2 && filesystem_test::files.count("/command-bot/learned-1"));
+  assert(filesystem_test::files.size() == 2);
+  cache.changed(700001);
+  filesystem_test::writeLimit = 48;
+  assert(!cache.save(700002, true));
+  filesystem_test::writeLimit = SIZE_MAX;
+  BotLearnedState interrupted; interrupted.load(owner);
+  assert(interrupted.data.sequence == 3 && interrupted.data.entries[0].acceptedUtc == 10);
+  filesystem_test::files["/command-bot/learned-0"] = first.at("/command-bot/learned-0");
   filesystem_test::files["/command-bot/learned-1"].resize(7);
   BotLearnedState restored; restored.load(owner);
   assert(restored.rejected == 1 && restored.data.sequence == 1);

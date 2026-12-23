@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
 #include "BotWorker.h"
+#include "TransferBlock.h"
 #include "BotSignal.h"
 #include "BotHttpsMetrics.h"
 #include "BotHttpsProbe.h"
@@ -92,7 +93,7 @@ struct BotWorker::Storage {
   size_t stagedSize = 0;
   size_t fileSize = 0;
   uint8_t fileSha256[32]{};
-  char copyFrom[32]{}, copyTo[32]{};
+  const char *filePath = nullptr;
   BotSession active, candidate;
 #if ONCHIP_BOT_SEPARATE_DIAGNOSTICS
   BotSession diagnostics;
@@ -185,7 +186,7 @@ struct BotWorker::Storage {
     char id[17]{}, status[128]{};
     uint8_t hash[32]{};
     size_t received = 0;
-    uint32_t generation = 0;
+    uint32_t touched = 0, generation = 0;
   } data;
 };
 const size_t BotWorker::StorageBytes = sizeof(Storage) + sizeof(Control);
@@ -483,6 +484,15 @@ bool BotWorker::canInvoke() const {
   for (const auto &job : storage_->jobs) if (job.state->load() == Idle) return true;
   return false;
 }
+uint32_t BotWorker::dataUploadWait(uint32_t now) const {
+  if (!storage_ || control_->data.load() != Idle || storage_->data.phase != Storage::Data::Upload)
+    return UINT32_MAX;
+  const uint32_t age = now - storage_->data.touched;
+  return age < TransferIdleMs ? TransferIdleMs - age : 0;
+}
+void BotWorker::expireDataUpload(uint32_t now) {
+  if (!dataUploadWait(now)) storage_->data = {};
+}
 void BotWorker::dataCommand(const char *command, char *reply, size_t capacity) {
   const auto error = [&](const char *message) { snprintf(reply, capacity, "Error: %s", message); };
   if (!storage_ || !storage_->hasIdentity || control_->stopping) {
@@ -491,6 +501,7 @@ void BotWorker::dataCommand(const char *command, char *reply, size_t capacity) {
 #if ONCHIP_BOT_SINGLE_SESSION
   if (!control_->ioInitialized) { error("Persistent bot storage is initializing; retry bot data"); return; }
 #endif
+  expireDataUpload(millis());
   auto &data = storage_->data;
   const auto state = control_->data.load();
   if (state == Pending || state == Running) {
@@ -565,6 +576,7 @@ void BotWorker::dataCommand(const char *command, char *reply, size_t capacity) {
       error("data begin requires content SHA256 and its first 16 hex digits as ID"); return;
     }
     data = {}; strcpy(data.id, id); memcpy(data.hash, hash, 32);
+    data.touched = millis();
     data.phase = Storage::Data::Upload; strcpy(data.status, "UPLOADING");
     snprintf(reply, capacity, "UPLOADING %s bytes=%u", id, unsigned(sizeof(data.snapshot)));
   } else if (!strncmp(command, "chunk ", 6)) {
@@ -584,6 +596,7 @@ void BotWorker::dataCommand(const char *command, char *reply, size_t capacity) {
     }
     memcpy(raw + offset, bytes, count);
     if (offset == data.received) data.received += count;
+    data.touched = millis();
     snprintf(reply, capacity, "RECEIVED %u", unsigned(data.received));
   } else if (!strncmp(command, "read ", 5)) {
     if (sscanf(command + 5, "%16s %3s %c", id, position, &extra) != 2 || !chunkIndex() ||
@@ -812,10 +825,18 @@ bool BotWorker::stage(const char *source, size_t size, uint32_t publication) {
   control_->state = Pending;
   return true;
 }
-bool BotWorker::stageFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication) {
+bool BotWorker::stageFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication,
+                          const char *path) {
+  if (!path) return false;
+  const char *approved = !strcmp(path, BotStagedSourcePath) ? BotStagedSourcePath : nullptr;
+  for (uint8_t i = 0; i < 3; ++i)
+    for (bool wasm : {false, true})
+      if (!strcmp(path, botSourceSlot(wasm, i))) approved = botSourceSlot(wasm, i);
+  if (!approved) return false;
   if (!storage_ || !expectedSha256 || !expectedSize ||
       expectedSize > BotSourceStageLimit || !claimSourceMutation(publication))
     return false;
+  storage_->filePath = approved;
   storage_->fileSize = expectedSize;
   memcpy(storage_->fileSha256, expectedSha256, sizeof(storage_->fileSha256));
   storage_->result = {};
@@ -840,26 +861,6 @@ bool BotWorker::removeWasm(uint32_t publication) {
   control_->state = Pending;
   return true;
 #endif
-}
-bool BotWorker::copyFile(const char *from, const char *to, size_t expectedSize, uint32_t publication) {
-  const auto allowed = [](const char *path) {
-    const char *paths[] = {BotStagedSourcePath, "/command-bot/upload.lua",
-                          "/command-bot/a.lua", "/command-bot/b.lua", "/command-bot/c.lua",
-                          "/command-bot/wupload.lua", "/command-bot/wa.lua",
-                          "/command-bot/wb.lua", "/command-bot/wc.lua"};
-    for (const auto *candidate : paths) if (!strcmp(path, candidate)) return true;
-    return false;
-  };
-  if (!storage_ || busy() || !to || !allowed(to) || (from && !allowed(from)) ||
-      !expectedSize || expectedSize > BotSourceStageLimit ||
-      (!from && expectedSize != strlen(BotDefaultSource)) || !claimSourceMutation(publication)) return false;
-  strcpy(storage_->copyFrom, from ? from : "");
-  strcpy(storage_->copyTo, to);
-  storage_->fileSize = expectedSize;
-  storage_->result = {};
-  storage_->result.operation = Operation::CopyFile;
-  control_->state = Pending;
-  return true;
 }
 #if ONCHIP_BOT_SINGLE_SESSION
 bool BotWorker::sourceSuspended() const {
@@ -1745,7 +1746,7 @@ bool BotWorker::loadStagedFile() {
   auto &s = *storage_;
   s.stagedSize = 0;
   const uint32_t started = millis();
-  auto file = SPIFFS.open(BotStagedSourcePath, "r");
+  auto file = SPIFFS.open(s.filePath, "r");
   const auto fail = [&](const char *message) {
     file.close();
     s.result.sourceReadMs = uint32_t(millis() - started);
@@ -1760,7 +1761,7 @@ bool BotWorker::loadStagedFile() {
   if (!s.staged) return fail("Lua source recovery buffer unavailable; active source unchanged");
 #endif
   for (size_t offset = 0; offset < s.fileSize;) {
-    if (uint32_t(millis() - started) >= BotSourceReadBudgetMs)
+    if (control_->stopping || uint32_t(millis() - started) >= BotSourceReadBudgetMs)
       return fail("Command source read deadline exceeded");
     const size_t remaining = s.fileSize - offset;
     const size_t chunk = remaining < 256 ? remaining : 256;
@@ -1768,7 +1769,7 @@ bool BotWorker::loadStagedFile() {
       return fail("Command source SPIFFS read incomplete");
     offset += chunk;
   }
-  if (uint32_t(millis() - started) >= BotSourceReadBudgetMs)
+  if (control_->stopping || uint32_t(millis() - started) >= BotSourceReadBudgetMs)
     return fail("Command source read deadline exceeded");
   if (file.read() != -1)
     return fail("Command source file grew during read");
@@ -1779,66 +1780,10 @@ bool BotWorker::loadStagedFile() {
   if (memcmp(digest, s.fileSha256, sizeof(digest)))
     return fail("Command source SHA-256 does not match manifest");
   s.result.sourceReadMs = uint32_t(millis() - started);
-  if (s.result.sourceReadMs >= BotSourceReadBudgetMs)
+  if (control_->stopping || s.result.sourceReadMs >= BotSourceReadBudgetMs)
     return fail("Command source read deadline exceeded");
   s.staged[s.fileSize] = 0;
   s.stagedSize = s.fileSize;
-  return true;
-}
-bool BotWorker::copySourceFile() {
-  auto &s = *storage_;
-  const uint32_t started = millis();
-  const auto fail = [&](const char *message) {
-    s.result.sourceReadMs = uint32_t(millis() - started);
-    snprintf(s.result.error, sizeof(s.result.error), "%s", message);
-    return false;
-  };
-#if ONCHIP_BOT_SINGLE_SESSION
-  s.staged.reset(new (std::nothrow) char[s.fileSize + 1]);
-  if (!s.staged) return fail("Command source copy buffer unavailable");
-#endif
-  if (s.copyFrom[0]) {
-    auto input = SPIFFS.open(s.copyFrom, "r");
-    if (!input || input.isDirectory() || input.size() != s.fileSize)
-      return fail("Source copy input length/unavailable");
-    for (size_t offset = 0; offset < s.fileSize;) {
-      const size_t n = std::min(size_t(256), s.fileSize - offset);
-      if (control_->stopping || uint32_t(millis() - started) >= BotSourceCopyBudgetMs)
-        return fail("Source copy deadline/cancellation");
-      if (input.read(reinterpret_cast<uint8_t *>(s.stagedText() + offset), n) != n)
-        return fail("Source copy input incomplete");
-      offset += n;
-    }
-  } else memcpy(s.stagedText(), BotDefaultSource, s.fileSize);
-  auto output = SPIFFS.open(s.copyTo, "w");
-  if (!output) return fail("Source copy destination unavailable");
-  // Yield after each KiB written: 32 pauses for a 32 KiB source.
-  for (size_t offset = 0; offset < s.fileSize;) {
-    const size_t n = std::min(size_t(1024), s.fileSize - offset);
-    if (control_->stopping || uint32_t(millis() - started) >= BotSourceCopyBudgetMs)
-      return fail("Source copy deadline/cancellation");
-    if (output.write(reinterpret_cast<const uint8_t *>(s.stagedText() + offset), n) != n)
-      return fail("Source copy write incomplete");
-    offset += n;
-    pauseWorker();
-  }
-  output.flush(); output.close();
-  auto check = SPIFFS.open(s.copyTo, "r");
-  if (!check || check.size() != s.fileSize) return fail("Source copy readback length");
-  uint8_t bytes[256];
-  for (size_t offset = 0; offset < s.fileSize;) {
-    const size_t n = std::min(sizeof(bytes), s.fileSize - offset);
-    if (control_->stopping || uint32_t(millis() - started) >= BotSourceCopyBudgetMs)
-      return fail("Source copy deadline/cancellation");
-    if (check.read(bytes, n) != n || memcmp(bytes, s.stagedText() + offset, n))
-      return fail("Source copy readback mismatch");
-    offset += n;
-  }
-  check.close();
-  s.result.sourceReadMs = uint32_t(millis() - started);
-  if (s.result.sourceReadMs >= BotSourceCopyBudgetMs)
-    return fail("Source copy deadline exceeded");
-  s.stagedSize = 0;
   return true;
 }
 void BotWorker::run() {
@@ -1954,12 +1899,7 @@ void BotWorker::run() {
         }
 #endif
       }
-    } else if (r.operation == Operation::CopyFile) {
-      r.ok = copySourceFile();
-      s.stagedSize = 0;
-      s.candidate.clear();
 #if ONCHIP_BOT_SINGLE_SESSION
-      s.staged.reset();
     } else if (r.operation == Operation::Recover) {
       s.candidate.clear();
       s.staged.reset();

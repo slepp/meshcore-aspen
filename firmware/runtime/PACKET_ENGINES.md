@@ -48,9 +48,9 @@ python3 tools/admin.py --web http://RADIO \
   --password-file /private/node-password packet enable 0 on
 ```
 
-Installation validates the source hash, initializes the runtime on a loader
-task, checks a durable file copy, then publishes the saved selection on the
-radio task. A new slot reports `saved program disabled`. Replacing an enabled
+The controller writes verified 3072-byte blocks and the last remainder
+to the free slot. The loader checks the complete hash and initializes the
+runtime before the radio task publishes the selection. A new slot reports `saved program disabled`. Replacing an enabled
 program preserves its enabled state and execution settings. RF processing
 continues through the previous program during replacement; on initial boot it
 continues unchanged until saved programs finish loading. Lua global state and
@@ -122,11 +122,11 @@ sequenceDiagram
     participant F as Filesystem and saved journal
     participant P as Packet pipeline
     A->>C: begin, numbered chunks, commit
-    C->>L: Isolated candidate request
+    C->>F: Write and verify blocks in the free slot
+    C->>L: Load that slot
     P->>P: Process RF using prior program
     L->>F: Read upload and verify SHA256
     L->>L: Initialize Lua or Wasm within limits
-    L->>F: Write spare source file and verify readback
     L-->>C: Candidate or explicit failure
     alt Valid candidate
         C->>F: Save selected generation and settings
@@ -540,4 +540,4 @@ command using this shared report.
 Packet source lookup, reading, runtime preparation and durable verification run
 in the loader worker under one two-second installation limit. Cold filesystem
 lookups share that allowance. Script initialization and packet execution keep
-their separate fuel/time limits; filesystem waits do not run in radio dispatch.
+their separate fuel/time limits; the upload writes and readback precede the loader deadline.

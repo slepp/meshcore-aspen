@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include <SPIFFS.h>
+#include "DeploymentFile.h"
 #include <Utils.h>
 #include <Packet.h>
 #include <cstring>
@@ -72,10 +72,11 @@ public:
   void changed(uint32_t now) {
     if (!dirty) { dirty = true; changedAt = now; }
   }
-  uint32_t wait(uint32_t now) const {
+  uint32_t wait(uint32_t now, bool deploying = false) const {
     if (!dirty) return UINT32_MAX;
     const uint32_t elapsed = now - (attempted_ ? attemptedAt : changedAt);
-    return elapsed >= CheckpointMs ? 0 : CheckpointMs - elapsed;
+    const uint32_t due = CheckpointMs + (deploying ? 30000 : 0);
+    return elapsed >= due ? 0 : due - elapsed;
   }
   bool save(uint32_t now, bool force) {
     if (!dirty || (!force && wait(now))) return true;
@@ -83,19 +84,13 @@ public:
     const uint32_t started = millis();
     data.magic = 0x424c5331; data.version = 1; data.sequence = ++sequence_;
     memcpy(data.owner, owner_, 32); digest(data);
-    uint8_t expected[32]; memcpy(expected, data.digest, 32);
-    constexpr const char *scratch = "/command-bot/learned-writing";
-    auto file = SPIFFS.open(scratch, "w");
-    bool written = file && file.write(reinterpret_cast<const uint8_t *>(&data), sizeof(data)) == sizeof(data);
-    if (file) { file.flush(); file.close(); }
-    written = written && read(scratch, data, owner_) && !memcmp(data.digest, expected, 32);
     const unsigned target = slot_ ^ 1;
-    if (written && SPIFFS.exists(path(target))) written = SPIFFS.remove(path(target));
-    if (written) written = SPIFFS.rename(scratch, path(target));
-    if (written) written = read(path(target), data, owner_) && !memcmp(data.digest, expected, 32);
+    const auto *bytes = reinterpret_cast<const uint8_t *>(&data);
+    const bool written = writeDeploymentBlock(path(target), 0, bytes, sizeof(data)) &&
+                         verifyDeploymentBlock(path(target), 0, bytes, sizeof(data));
     saveMs = uint32_t(millis() - started);
     failed = !written;
-    if (!written) { SPIFFS.remove(scratch); return false; }
+    if (!written) return false;
     slot_ = target; ++writes; dirty = false; attempted_ = false;
     return true;
   }

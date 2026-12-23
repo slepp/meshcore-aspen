@@ -4349,25 +4349,26 @@ static void native_utilities() {
 }
 
 #ifdef BOT_HOST_RUNNER
-static std::atomic<bool> sourceCopyPaused{false}, sourceCopyPauseEntered{false};
+static std::atomic<bool> sourceReadPaused{false}, sourceReadPauseEntered{false};
 static bool sourceLivePauseOnCommit = false, sourceLiveReadFaultOnCommit = false;
 static bool sourceResultHeld = false;
 static void clearSourceFaults() {
-  sourceCopyPaused = false;
+  sourceReadPaused = false;
   sourceLivePauseOnCommit = sourceLiveReadFaultOnCommit = false;
   filesystem_test::readLimit = std::numeric_limits<size_t>::max();
 }
 static bool prepareHostRunner() {
+  static const auto dispatcher = std::this_thread::get_id();
   filesystem_test::step = [](const char *checkpoint) {
-    if (!strcmp(checkpoint, "file.before-write") && sourceCopyPaused.load()) {
-      sourceCopyPauseEntered = true;
-      while (sourceCopyPaused.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      sourceCopyPauseEntered = false;
+    if (!strcmp(checkpoint, "file.before-open-read") && sourceReadPaused.load() && std::this_thread::get_id() != dispatcher) {
+      sourceReadPauseEntered = true;
+      while (sourceReadPaused.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      sourceReadPauseEntered = false;
     }
   };
   identity_test::afterCommit = [] {
     if (sourceLivePauseOnCommit) {
-      sourceLivePauseOnCommit = false; sourceCopyPaused = true;
+      sourceLivePauseOnCommit = false; sourceReadPaused = true;
     }
     if (sourceLiveReadFaultOnCommit) {
       sourceLiveReadFaultOnCommit = false; filesystem_test::readLimit = 0;
@@ -5731,7 +5732,7 @@ static int botHostRunner(int argc, char **argv) {
       bool enabled = true, known = true;
       if (fault == "storage") identity_test::failRead = true;
       else if (fault == "commit" || fault == "unknown-commit") identity_test::failCommit = true;
-      else if (fault == "source-copy-pause") sourceCopyPaused = true;
+      else if (fault == "source-read-pause") sourceReadPaused = true;
       else if (fault == "source-live-pause") sourceLivePauseOnCommit = true;
       else if (fault == "source-live-read") sourceLiveReadFaultOnCommit = true;
       else if (fault == "source-result-held") {
@@ -5742,14 +5743,14 @@ static int botHostRunner(int argc, char **argv) {
         sourceResultHeld = true;
         fixture->step(80);
       }
-      else if (fault == "source-copy-wait") {
+      else if (fault == "source-read-wait") {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!sourceCopyPauseEntered.load() && std::chrono::steady_clock::now() < deadline)
+        while (!sourceReadPauseEntered.load() && std::chrono::steady_clock::now() < deadline)
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!sourceCopyPauseEntered.load()) {
+        if (!sourceReadPauseEntered.load()) {
           clearSourceFaults();
-          return runnerFailure(output, jsonl, "source_copy_pause", "source copy did not reach pause",
-                               "Source copy did not reach pause", 1);
+          return runnerFailure(output, jsonl, "source_read_pause", "source read did not reach pause",
+                               "Source read did not reach pause", 1);
         }
       }
       else if (fault == "off") {

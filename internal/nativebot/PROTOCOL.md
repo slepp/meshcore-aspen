@@ -156,7 +156,9 @@ SHA256`, `chunk ID16 INDEX HEX`, `commit ID16`, `rollback`, `remove`, `retry`,
 `cancel`, and the other native source read/help/API commands. `ID16` is 16
 lowercase hex digits; SHA256 is 64 lowercase hex digits; chunks contain
 at most 48 bytes (96 lowercase hex digits). Begin is idempotent for the same
-upload, chunks acknowledge durable progress (`ACK ID16 next=INDEX`), and
+upload. `ACK ID16 next=INDEX buffered` counts volatile bytes. Resume from
+the plain `ACK ID16 next=INDEX` returned by `begin` after a disconnect.
+The worker saves each 3072-byte block and the final remainder. The
 commit replies *Accepted verification* before asynchronous validation,
 durable journal commit and live activation. Poll `source status` and STATUS;
 do not treat that acceptance as activation. Upload progress and deployment

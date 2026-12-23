@@ -31,6 +31,14 @@ public:
   void execute(const char *command, Reply &reply, uint32_t invokingBotJob = 0,
                Transport transport = Transport::Other, const uint8_t *nativeSender = nullptr,
                size_t replyCapacity = TextLimit + 1);
+  // One volatile receive window per authenticated radio session.
+  struct Window {
+    TransferBlock block;
+    char key[17]{};
+    uint8_t lengths[TransferCells]{};
+    void part(const char *text);
+  };
+  void bulk(const char *text, Reply &reply, Window *window = nullptr, const uint8_t *sender = nullptr);
   void acknowledged(uint32_t ticket, bool transmitted);
   void loop();
   static bool loadWifi(WifiCredentials &credentials, bool &present);

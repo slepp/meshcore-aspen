@@ -1753,7 +1753,7 @@ Both transports use these bounded commands:
 | Command after `source` | Result |
 | --- | --- |
 | `begin ID16 SIZE SHA256` | Admit/resume an upload with a 16-hex identifier, 1..`source-bytes` uncompressed bytes (32768 on ESP32) and full SHA-256 |
-| `chunk ID16 INDEX HEX` | Persist the next numbered chunk, at most 48 bytes; return `ACK ID16 next=N` only after readback and progress commit |
+| `chunk ID16 INDEX HEX` | Send up to 48 bytes. A `buffered` suffix reports RAM progress. Plain `ACK ID16 next=N` confirms saved progress |
 | `commit ID16` | Start asynchronous source verification and durable activation; poll `status` for the final result |
 | `status`, `hash` | Deployment generation, selected/previous slots, upload progress, live outcome and full source hash |
 | `metadata`, `api package` | Report the active package schema and the device's Lua runtime, API version and supported metadata capabilities |
@@ -1763,36 +1763,29 @@ Both transports use these bounded commands:
 | `retry` | Retry the verified durable selection; inspect terminal status/live outcome |
 | `cancel` | Cancel a staged upload without changing the active source |
 
-There is one admitted upload. Indexes are sequential; gaps are rejected with the
-required next index. Identical duplicate chunks are acknowledged without
-rewriting; conflicting duplicates fail. Repeating `begin` with the same
-identifier/size/hash resumes after disconnect or reboot. The client retries only
-the same numbered chunk on a timeout, not arbitrary administrative mutations. A
-32 KiB source is 683 chunks (a 4 KiB source is 86); over RF, at one signed
-request per second, that is more than 11 minutes plus airtime. Use the web page
-or an HTTPS package fetch for large sources. No bytecode or compression is
-accepted.
+The CLI and web editor negotiate [bulk transfers](MAST_BETA_PROTOCOL_V1.md#bulk-transfers).
+Each runtime accepts one source upload at a time. The CLI sends up to eight
+cells before asking which arrived over LoRa. The web editor sends up to
+3072 bytes per request. Older firmware uses sequential 48-byte commands.
 
-Upload data, fixed staging source and three bounded source slots reside in
-SPIFFS. A single NVS journal atomically records the deployment, previous slot,
-per-slot help and upload progress. A candidate never overwrites the current
-or previous slot. The worker checks size/hash and compiles/initializes Lua
-under the existing VM limits; a copied slot is read back before the journal
-switch. Activation then uses the bot's `stageSourceFile`/`activateStaged`
-hooks. The result distinguishes durable selection from successful live
-activation. Disabled bots can receive a verified durable program without
-starting a bot radio identity; it loads on the next enabled boot.
+Aspen writes 3072 bytes at a time, plus the final remainder, directly to the
+free slot. Each write is read back before the NVS journal advances. A 32 KiB
+source takes 11 writes. Repeat `begin` with the same ID, size and hash after a
+disconnect or restart. Resume at its `next` index. An unfinished RAM block
+expires after two minutes of inactivity. Use `cancel` to release the upload
+before switching to another file.
 
-File copy/readback and Lua validation run on the existing bounded worker,
-not radio dispatch. Copying uses its existing source buffer, at most 256-byte
-SDK operations and a separate 2-second deadline. The source read/hash deadline
-remains 100 ms. Lua loading/compilation has a separate 330 ms aggregate ceiling;
-initialization has a separate 50 ms ceiling, while active invocation and
-one-shot cleanup retain their 20 ms ceilings. Suspended native I/O and RF
-waiting do not consume active execution time; their own deadlines and airtime
-limits still apply. Individual
-SDK calls are not preemptible. A source's byte size alone does not guarantee
-it can compile within the VM budget.
+The active and previous slots remain available during upload. Aspen
+checks the candidate size, SHA-256, package compatibility and VM initialization
+before publication. One journal change selects the new program and makes
+the old selection available for rollback. Activation, restart and rollback
+read the selected slot directly. A routine learned-contact checkpoint can
+wait up to 30 extra seconds during deployment. Explicit saves still run.
+
+Poll `status` while `state=pending`, including during automatic live retries.
+Check `hash` when the state reaches `active` or `saved`. A disabled bot loads
+a saved program on its next enabled boot. If activation fails, check which
+program is selected before retrying. The previous VM may still be running.
 
 Bad candidates leave the active program unchanged. Corrupt deployment
 journals or failed boot-time source checks quarantine custom command admission

@@ -68,16 +68,19 @@ public:
     return file && offset <= file.size() && size <= file.size() - offset &&
            file.seek(offset) && file.read(bytes, size) == size;
   }
-  bool truncate(uint8_t slot, uint8_t index) override {
+  bool writeBlock(uint8_t slot, uint8_t index, size_t offset, const uint8_t *bytes, size_t size) override {
     char text[64]; path(slot, index, text);
-    auto file = botFilesystem.open(text, "w"); return file && file.size() == 0;
-  }
-  bool append(uint8_t slot, uint8_t index, const uint8_t *bytes, size_t size) override {
-    char text[64]; path(slot, index, text);
-    auto file = botFilesystem.open(text, "r+");
-    if (!file || file.size() > SourceLimit || size > SourceLimit - file.size()) return false;
-    if (!file.seek(file.size()) || file.write(bytes, size) != size) return false;
-    file.flush(); return botFilesystem.ready();
+    if (offset > SourceLimit || size > SourceLimit - offset) return false;
+    auto file = botFilesystem.open(text, offset ? "r+" : "w");
+    if (!file || (offset && !file.seek(offset)) || file.write(bytes, size) != size) return false;
+    file.flush(); file.close();
+    uint8_t check[256];
+    while (size) {
+      const size_t n = size < sizeof(check) ? size : sizeof(check);
+      if (!read(slot, index, offset, check, n) || memcmp(check, bytes, n)) return false;
+      bytes += n; size -= n; offset += n;
+    }
+    return botFilesystem.ready();
   }
   bool length(uint8_t slot, uint8_t index, size_t &size) override {
     char text[64]; path(slot, index, text);
@@ -139,22 +142,16 @@ class Loader final : public onchip::PacketProgramLoader {
     const auto fail = [&](const char *text) { snprintf(result_.error, sizeof(result_.error), "%s", text); };
     size_t size;
     const auto &r = request_;
-    if (r.source.size > SourceLimit || !store_.length(r.slot, r.from, size) || size != r.source.size) {
+    if (r.source.size > SourceLimit || !store_.length(r.slot, r.file, size) || size != r.source.size) {
       fail("Pine packet source size invalid"); return;
     }
     if (dbgHeapFree() < int(size + HeapLimit + 8192)) { fail("Pine packet candidate exceeds free RAM above 8KiB reserve"); return; }
     std::unique_ptr<uint8_t[]> source(new (std::nothrow) uint8_t[size]);
-    if (!source || !store_.read(r.slot, r.from, 0, source.get(), size)) { fail("Pine packet source read failed"); return; }
+    if (!source || !store_.read(r.slot, r.file, 0, source.get(), size)) { fail("Pine packet source read failed"); return; }
     uint8_t hash[32]; store_.digest(source.get(), size, hash);
     if (memcmp(hash, r.source.hash, 32)) { fail("Pine packet source hash differs"); return; }
     result_.program = new (std::nothrow) Program;
     if (!result_.program || !result_.program->load(r.source.runtime, source.get(), size, result_.error, sizeof(result_.error))) return;
-    if (r.copy) {
-      if (!store_.truncate(r.slot, r.to) || !store_.append(r.slot, r.to, source.get(), size) ||
-          !store_.read(r.slot, r.to, 0, source.get(), size)) { fail("Pine packet durable source readback failed"); return; }
-      store_.digest(source.get(), size, hash);
-      if (memcmp(hash, r.source.hash, 32)) { fail("Pine packet durable source hash differs"); return; }
-    }
     if (uint32_t(millis() - started) > 2000) { fail("Pine packet installation exceeded 2 seconds"); return; }
     result_.ok = true;
   }

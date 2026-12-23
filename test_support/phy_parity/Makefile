@@ -89,6 +89,11 @@ $(BUILD)/RadioDashboard.o: $(ROOT)/firmware/shared/RadioDashboard.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Werror -MMD -MP -c $< -o $@
 $(BUILD)/%.o: $(UPSTREAM)/src/%.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -MMD -MP -c $< -o $@
+# CayenneLPP 1.6.1's 32-bit std::max overload needs its explicit size
+# conversion. Keep the framework switch local to the polyline source.
+ifneq ($(filter -m32,$(CXX)),)
+$(BUILD)/CayenneLPPPolyline.o: CPPFLAGS += -DIDF_VER=1
+endif
 $(BUILD)/%.o: $(LPP)/%.cpp
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -include cstdint -include cstddef -MMD -MP -c $< -o $@
 $(BUILD)/crypto/%.o: $(CRYPTO)/%.cpp

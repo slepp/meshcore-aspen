@@ -62,7 +62,7 @@ def stage_wasm(worker, root, profile, module):
         ident = digest[:16]
         assert admin(f"source wasm begin {ident} {len(package)} {digest}") == f"ACK {ident} next=0"
         for index, offset in enumerate(range(0, len(package), 48)):
-            assert admin(f"source wasm chunk {ident} {index} {package[offset:offset+48].hex()}") == f"ACK {ident} next={index+1}"
+            assert admin(f"source wasm chunk {ident} {index} {package[offset:offset+48].hex()}") == (f"ACK {ident} next={index+1}" + (" buffered" if offset + 48 < len(package) and (index + 1) % 64 else ""))
         assert "Accepted verification" in admin("source wasm commit "+ident)
         for _ in range(150):
             status = admin("source wasm status")

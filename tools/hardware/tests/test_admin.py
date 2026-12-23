@@ -1142,6 +1142,83 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
             with self.assertRaisesRegex(ValueError, "authenticated"):
                 mast_cli.reciprocal_path(secret, sender, target, corrupted, path)
 
+    def test_radio_windows_selective_repair_and_volatile_receipts(self):
+        payload = b"x" * (64 * 48 + 9)
+        identifier = hashlib.sha256(payload).hexdigest()[:16]
+        sent, progress = [], []
+
+        class Radio(mast_cli.NativeClient):
+            def __init__(self):
+                self.attempts = 0
+
+            def exchange(self, text, *, part=False):
+                if text == "bulk api":
+                    return mast_cli.BULK_API
+                if part:
+                    sent.append(int(text.split()[2]))
+                    return
+                _, kind, target, base, length, digest = text.split()
+                self_test.assertEqual((kind, target), ("lua", identifier))
+                end = int(base) * 48 + int(length)
+                self_test.assertEqual(digest, hashlib.sha256(payload[int(base)*48:end]).hexdigest())
+                self.attempts += 1
+                if self.attempts == 1:
+                    return f"MISS {digest[:16]} 0000000000000042"
+                if self.attempts == 3:
+                    raise TimeoutError
+                return f"ACK {identifier} next={(end + 47)//48}" + (
+                    " buffered" if end < len(payload) and end % 3072 else "")
+
+        self_test = self
+        mast_cli.transfer(Radio(), "source", identifier, payload, 0, progress.append)
+        self.assertEqual(sent, list(range(8)) + [1, 6] + list(range(8)) * 7 + [0])
+        self.assertEqual(progress, ["Durable chunk 64/65", "Durable chunk 65/65"])
+
+    def test_bulk_http_retries_corrupt_block_and_waits_for_live_retry(self):
+        source = b" " * 3073
+        digest = hashlib.sha256(source).hexdigest()
+        identifier = digest[:16]
+        blocks, commits = [], []
+        statuses = iter(["gen=1 state=pending; Error: live retry pending", "gen=1 state=active; ready"])
+
+        class Web(mast_cli.WebClient):
+            def __init__(self):
+                pass
+
+            def post(self, path, text):
+                if text == "bulk api":
+                    return mast_cli.BULK_API
+                if text == "source api":
+                    return "API named-commands-v1 source-bytes=4096"
+                if text.startswith("source begin"):
+                    return f"ACK {identifier} next=0"
+                if text.startswith("bulk "):
+                    _, kind, target, base, count, sha, encoded = text.split()
+                    data = bytes.fromhex(encoded)
+                    self_test.assertEqual((kind, target), ("lua", identifier))
+                    self_test.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (int(count), sha))
+                    blocks.append((int(base), len(data)))
+                    if len(blocks) == 1:
+                        return f"RESEND {sha[:16]}"
+                    return f"ACK {identifier} next={int(base)+(len(data)+47)//48}"
+                if text == f"source commit {identifier}":
+                    commits.append(text)
+                    return "Accepted verification"
+                if text == "source status":
+                    return next(statuses)
+                if text == "source hash":
+                    return f"SHA256 {digest} gen=1"
+                raise AssertionError(text)
+
+        self_test = self
+        with patch("tools.hardware.admin.time.sleep"):
+            mast_cli.install(Web(), source, lambda _: None)
+        self.assertEqual(blocks, [(0, 3072), (0, 3072), (64, 1)])
+        self.assertEqual(len(commits), 1)
+        self.assertFalse(mast_cli.source_finished("Error: read failed; live retry pending"))
+        with self.assertRaisesRegex(ValueError, "load failed"):
+            mast_cli.source_finished("gen=7 state=failed; load failed")
+
     def test_resumable_bounded_installer(self):
         source = b"function hello(name) reply('Hello '..name) end command('hello','name:string:32','Greet')" + b" " * 24000
         identifier = hashlib.sha256(source).hexdigest()[:16]

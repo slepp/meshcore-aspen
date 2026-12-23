@@ -176,7 +176,8 @@ companion-state-test: $(NATIVE_OBJECTS) $(NATIVE)/companion/CompanionStore.o \
 .PHONY: production-lua-test production-lua-radio-test production-lua-source-parser-test
 LUA_NATIVE := $(UPSTREAM)/lib/OnchipLua
 LUA_UNITS := lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes lparser lstate lstring ltable ltm lundump lvm lzio lauxlib
-LUA_TEST_FLAGS := -m32 -malign-double -idirafter /usr/include/x86_64-linux-gnu -O1 -g \
+LUA_HOST_ABI := -m32 -malign-double -idirafter /usr/include/x86_64-linux-gnu
+LUA_TEST_FLAGS := $(LUA_HOST_ABI) -O1 -g \
 	-ffunction-sections -fdata-sections -DMESHCORE_ONCHIP_BOT=1 \
 	-DONCHIP_BOT_COMPACT_PROFILE=1 -DONCHIP_BOT_JOB_LIMIT=2 -DONCHIP_BOT_WASM=0 -DONCHIP_BOT_HTTPS=0 \
 	-I../esp32 -I../runtime -I../shared -I$(UPSTREAM)/src -I$(LUA_NATIVE)
@@ -214,8 +215,11 @@ packet-lua-test: $(LUA_TEST_OBJECTS)
 		-I../esp32/tests tests/packet_lua.cpp ../runtime/PacketLua.cpp $(LUA_NATIVE)/hlua_core.cpp \
 		$(LUA_TEST_OBJECTS) -Wl,--gc-sections -lm -pthread -o "$(NATIVE)/packet-lua"
 	"$(NATIVE)/packet-lua"
+# Native 64-bit Lua objects exhaust Pine's heap before the parser reaches
+# the nesting limit. Exercise publication with the same ABI as lua-storage.
 production-lua-source-parser-test:
 	$(MAKE) -C ../esp32 lifecycle-test BOT_INTEGRATION=1 ADMIN_INTEGRATION=1 ONCHIP_BOT_WASM=0 \
+		CC="$(CC) $(LUA_HOST_ABI)" CXX="$(CXX) $(LUA_HOST_ABI)" \
 		UPSTREAM="$(SOURCE)" BOT_LUA_NATIVE="$(LUA_NATIVE)" BOT_LUA_C_STACK_LIMIT=32 \
 		TEST_FLAGS='-DONCHIP_BOT_COMPACT_PROFILE=1 -DONCHIP_BOT_JOB_LIMIT=2 -DPINE_PARSER_STACK_TEST=1 -DMESHCORE_MAST_ADMIN=1 -DMESHCORE_MAST_WEB_TEST=1'
 $(NATIVE)/lua-lfs.o: $(FRAMEWORK)/libraries/Adafruit_LittleFS/src/littlefs/lfs.c

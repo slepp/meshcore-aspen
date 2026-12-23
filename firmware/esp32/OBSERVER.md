@@ -209,12 +209,9 @@ For an IP-addressed private receiver, its certificate must match that address.
 Aspen's legacy ESP TLS transport also needs the literal host in a DNS SAN;
 include the IP SAN for other TLS clients. Keep hostname checking enabled.
 
-TLS reduces the internal heap available for source-copy workers on a full-role
-image. If `source commit` reports `copy worker unavailable`, inspect the source
-hash/status: the active source is retained and the upload remains staged.
-Use `source cancel` if abandoning the staged upload. Review the enabled roles
-and transport's memory load before retrying activation; do not erase source
-or identities to free memory.
+If `source status` reports `validation worker unavailable`, check memory use
+with TLS and the enabled roles. The upload remains available. Retry
+`source commit` with its ID after freeing memory, or use `source cancel` to discard it.
 
 On-device `mqtt filter` is a decimal 16-bit allowed-payload-type mask, default
 `0xffff`; `0` suppresses packets without suppressing status. Host

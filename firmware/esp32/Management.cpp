@@ -97,6 +97,7 @@ struct Management::Core : mesh::Mesh {
     uint32_t at = 0, timestamp = 0;
     uint32_t loginAt = 0;
     MastAdmin::Reply reply;
+    MastAdmin::Window window;
   } sessions[MastAdmin::SessionSlots];
   uint8_t matches[MastAdmin::SessionSlots]{};
   mesh::Packet *effectPacket = nullptr;
@@ -157,6 +158,7 @@ struct Management::Core : mesh::Mesh {
   void maintainSessions() {
     for (auto &session : sessions) {
       if (!session.used) continue;
+      session.window.block.expire(millis());
       if (uint32_t(millis() - session.at) >= 900000 || !admin.lastTimestamp(session.id.pub_key)) {
         session = {};
       } else if (admin.cancelled(session.reply.ticket)) {
@@ -350,6 +352,16 @@ struct Management::Core : mesh::Mesh {
     if (!length || length > MastAdmin::TextLimit) return;
     if (end) for (auto *p = end; p < data + size; ++p) if (*p) return;
     const uint32_t timestamp = queued_tx::get32(data);
+    if (data[4] == 4 && length > 5 && !memcmp(data + 5, "part ", 5)) {
+      if (timestamp <= admin.lastTimestamp(session.id.pub_key)) return;
+      char part[MastAdmin::TextLimit + 1]{};
+      memcpy(part, data + 10, length - 5);
+      session.window.part(part);
+      volatile char *v = part;
+      for (size_t i = 0; i < sizeof(part); ++i) v[i] = 0;
+      session.at = millis();
+      return;
+    }
     uint8_t hash[16];
     mesh::Utils::sha256(hash, sizeof(hash), data + 5, length);
     MastAdmin::Reply result;
@@ -367,8 +379,11 @@ struct Management::Core : mesh::Mesh {
       size_t prefix = tagSize == 2 || tagSize == 16 ? tagSize + 1 : 0;
       for (size_t i = 0; prefix && i < tagSize; ++i)
         if (nibble(command[i]) < 0) prefix = 0;
-      admin.execute(command + prefix, result, 0, MastAdmin::Transport::NativeEncrypted,
-                    session.id.pub_key, sizeof(result.text) - prefix);
+      if (!strncmp(command + prefix, "bulk ", 5) && strcmp(command + prefix, "bulk api"))
+        admin.bulk(command + prefix + 5, result, &session.window, session.id.pub_key);
+      else
+        admin.execute(command + prefix, result, 0, MastAdmin::Transport::NativeEncrypted,
+                      session.id.pub_key, sizeof(result.text) - prefix);
       if (prefix) {
         if (strlen(result.text) > MastAdmin::TextLimit - prefix) {
           admin.acknowledged(result.ticket, false);

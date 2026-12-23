@@ -24,6 +24,7 @@ class CommandBot
   BotWorker worker_;
   RadioDashboard::RoleStatus status_{};
   bool enabled_ = false, adaptivePolicyFault_ = false;
+  bool deploymentBusy_ = false;
   bool selectedSourcesReady_ = true, sourceStartupBlocked_ = false;
   bool sourceLifecycleFault_ = false;
   char sourceStartupFault_[192]{};
@@ -121,13 +122,10 @@ public:
 #endif
   void admissionStatus(char *text, size_t capacity) const;
   void adaptiveCommand(const char *command, char *reply, size_t capacity);
-  // Dispatch-thread hooks for the future SAME authenticated RF/web backend.
-  // No authentication, persistence, network route or code installer is implied.
-  // Poll the result before activating; activation affects subsequent requests.
-  bool stageSource(const char *source, size_t size);
-  // Reads only BotStagedSourcePath on the worker. The authenticated backend
-  // supplies the exact uncompressed size/hash; no codec or transport is involved.
-  bool stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication = 0);
+  // Poll the verified candidate before activating it.
+  bool stageSource(const char *source, size_t size, uint32_t publication = 0);
+  bool stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication = 0,
+                       const char *path = BotStagedSourcePath);
   bool activateStaged(uint32_t publication = 0);
   bool removeWasm(uint32_t publication = 0);
   uint32_t reserveSourcePublication(const BotWorker *validator, bool wasm,
@@ -141,6 +139,7 @@ public:
   bool sourceReady() const;
   bool sourceDeploymentReady() const { return selectedSourcesReady_; }
   bool bootReady() const;
+  void setDeploymentBusy(bool busy) { deploymentBusy_ = busy; }
   void setSourceDeploymentState(bool luaReady, bool luaBlocked, bool wasmReady, bool wasmBlocked,
                                 const char *fault);
   bool retrySourceInitialization();

@@ -997,24 +997,26 @@ def multihop_install(interrupt=False):
             class PlannedDisconnect(Exception):
                 pass
 
+            boundary = min(64, (len(source) + 47) // 48)
+
             def progress(message):
                 print(message, flush=True)
-                if message.startswith("Durable chunk 2/"):
+                if message.startswith(f"Durable chunk {boundary}/"):
                     raise PlannedDisconnect
 
             count = (len(source) + 47) // 48
             staged = checked(client, "source status")
-            expected = f"upload={evidence['installed_sha256'][:16]} next=2/{count};"
+            expected = f"upload={evidence['installed_sha256'][:16]} next={boundary}/{count}"
             if expected not in staged:
                 try:
                     install(client, source, progress=progress)
                 except PlannedDisconnect:
                     pass
                 else:
-                    raise ValueError("Installer did not reach the planned two-chunk interruption")
+                    raise ValueError("Installer did not reach the planned first-block interruption")
             else:
-                print("Reusing the matching two-chunk durable upload from the previous interruption", flush=True)
-            evidence["interrupted_after_chunks"] = 2
+                print("Reusing the matching first-block durable upload from the previous interruption", flush=True)
+            evidence["interrupted_after_chunks"] = boundary
             client.close()
             admin = connect()
             try:
@@ -1025,10 +1027,10 @@ def multihop_install(interrupt=False):
             time.sleep(12)
             client = NativeClient(inventory_value("receiver_host"), 8001, LAB / "companion.seed", target, "", path=route)
             pending = checked(client, "source status")
-            if f"next=2/{count};" not in pending or checked(client, "source hash") != original:
-                raise ValueError("Reboot did not preserve exactly two staged chunks and the useful source")
+            if f"next={boundary}/{count}" not in pending or checked(client, "source hash") != original:
+                raise ValueError("Reboot did not preserve the first verified block and the useful source")
             evidence["reboot_resume_status"] = pending
-            print("PASS two durable chunks survived disconnect and mast reboot; resuming same upload",
+            print("PASS the first durable block survived disconnect and mast reboot; resuming same upload",
                   flush=True)
         evidence["activation"] = install(client, source)
         returned = download(client)

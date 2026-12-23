@@ -118,10 +118,10 @@ void loadRollback() {
 const char imageTarget[] = "meshcore-esp-target-v1:" ONCHIP_UPDATE_TARGET ":";
 // Scratch for application hashing and upload chunks. It is allocated for the
 // duration of one operation instead of reserving 4 KiB of internal RAM.
-constexpr size_t TransferBytes = 4096;
+constexpr size_t OtaBlockBytes = 4096;
 struct TransferBuffer {
   uint8_t *data = static_cast<uint8_t *>(
-      heap_caps_malloc(TransferBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+      heap_caps_malloc(OtaBlockBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   TransferBuffer() = default;
   TransferBuffer(const TransferBuffer &) = delete;
   TransferBuffer &operator=(const TransferBuffer &) = delete;
@@ -157,7 +157,7 @@ void cacheRunningDigest() {
   bool ok = !mbedtls_sha256_starts_ret(&hash, 0);
   for (size_t offset = 0; ok && offset < metadata.image_len;) {
     const size_t remaining = metadata.image_len - offset;
-    const size_t size = remaining < TransferBytes ? remaining : TransferBytes;
+    const size_t size = remaining < OtaBlockBytes ? remaining : OtaBlockBytes;
     ok = esp_partition_read(partition, offset, buffer.data, size) == ESP_OK &&
          !mbedtls_sha256_update_ret(&hash, buffer.data, size);
     offset += size;
@@ -403,17 +403,21 @@ esp_err_t uploadEspUpdate(httpd_req_t *request) {
   // The HTTP worker has an 8 KiB stack shared with Ed25519 verification.
   const uint32_t started = millis();
   uint32_t lastData = started;
+  size_t filled = 0;
   while (update.received() < update.size()) {
     if (uint32_t(millis() - started) > 180000 || uint32_t(millis() - lastData) > 10000) {
       update.fail("Application transfer timed out"); break;
     }
     const size_t remaining = update.size() - update.received();
-    const int got = httpd_req_recv(request, reinterpret_cast<char *>(buffer.data),
-                                 remaining < TransferBytes ? remaining : TransferBytes);
+    const size_t target = remaining < OtaBlockBytes ? remaining : OtaBlockBytes;
+    const int got = httpd_req_recv(request, reinterpret_cast<char *>(buffer.data + filled), target - filled);
     if (got == HTTPD_SOCK_ERR_TIMEOUT) { delay(1); continue; }
     if (got <= 0) { update.fail("Application transfer incomplete"); break; }
     lastData = millis();
-    if (!update.write(buffer.data, got)) break;
+    filled += got;
+    if (filled < target) continue;
+    if (!update.write(buffer.data, filled)) break;
+    filled = 0;
     delay(1);
   }
   if (update.state() == EspUpdate::Receiving) update.finish();

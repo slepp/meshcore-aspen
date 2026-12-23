@@ -48,7 +48,7 @@ role changes take effect on restart, not during a packet callback.
 ## Bounds and behavior
 
 - Two slots, 4096 bytes of Lua text per source, 48-byte upload chunks, three
-  retained source files per slot plus one upload file. Sources and checked
+  source files per slot. Uploads use the free file. Sources and checked
   selection journals live in QSPI and survive application-only updates.
 - Each VM has a 12 KiB Lua allocation limit. The loader uses one 16 KiB task
   stack and up to 4096 bytes of source; replacement can retain both the active

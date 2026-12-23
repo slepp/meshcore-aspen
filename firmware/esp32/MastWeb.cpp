@@ -62,6 +62,8 @@ std::atomic<int> state{Idle};
 std::atomic<uint32_t> acknowledgedTicket{0};
 std::atomic<bool> acknowledgedOK{false};
 char command[MastAdmin::TextLimit + 1];
+struct BulkBody { char text[2 * TransferBytes + 128]; };
+BulkBody *bulkBody = nullptr;
 MastAdmin::Reply reply;
 struct Session { char token[33]{}; uint32_t issued = 0; bool used = false; } sessions[2];
 std::mutex sessionsMutex;
@@ -180,8 +182,18 @@ esp_err_t execute(httpd_req_t *request) {
   if (espUpdateBusy())
     return error(request, "409 Conflict", "Application update active; inspect /admin/update before commands");
 #endif
-  char input[sizeof(command)];
-  if (!body(request, input, sizeof(input)))
+  struct Body {
+    BulkBody *large = nullptr;
+    ~Body() { releaseRoleStorage(large); }
+  } storage;
+  char small[sizeof(command)];
+  if (request->content_len >= sizeof(small) && request->content_len < sizeof(BulkBody)) {
+    storage.large = allocateRoleStorage<BulkBody>("HTTP transfer");
+    if (!storage.large) return error(request, "503 Service Unavailable", "Transfer memory unavailable");
+  }
+  char *input = storage.large ? storage.large->text : small;
+  if (!body(request, input, storage.large ? sizeof(BulkBody) : sizeof(small)) ||
+      (storage.large && strncmp(input, "bulk ", 5)))
     return error(request, "400 Bad Request", "Expected 1..162 bytes of CLI text");
   const auto verb = [&](const char *prefix) {
     const size_t length = strlen(prefix);
@@ -191,28 +203,28 @@ esp_err_t execute(httpd_req_t *request) {
       verb("get wifi.pwd") || verb("wifi ssid") || verb("wifi password") ||
       verb("wifi forget") || (verb("wifi") && !verb("wifi status") &&
         !verb("wifi help") && !verb("wifi apply") && strcmp(input, "wifi"))) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden", "WiFi secrets and setters require encrypted Management RF");
   }
   if (verb("cloudroom config begin") || verb("cloudroom config chunk") || verb("cloudroom config commit")) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden", "Cloud room credential uploads require encrypted Management RF");
   }
   if (verb("cloudroom") && cloudroom::needsEncryptedRf(cloudroom::verbOf(input[9] ? input + 10 : ""))) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden", cloudroom::encryptedRfMessage());
   }
   if (verb("role password")) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden",
                  "Role password changes require authenticated encrypted Management RF");
   }
   if (verb("telemetry endpoint ca") || verb("telemetry endpoint token")) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden", "Telemetry CA/token staging requires encrypted authenticated RF");
   }
   if (verb("mqtt ca") || verb("mqtt username") || verb("mqtt password")) {
-    memset(input, 0, sizeof(input));
+    memset(input, 0, strlen(input));
     return error(request, "403 Forbidden", "MQTT credentials and CA staging require encrypted Management RF");
   }
   if (!strncmp(input, "bot https ", 10)) {
@@ -222,7 +234,7 @@ esp_err_t execute(httpd_req_t *request) {
           (operation[2] == ' ' || !operation[2])) ||
         (!strncmp(operation, "token", 5) &&
           (operation[5] == ' ' || !operation[5]))) {
-      memset(input, 0, sizeof(input));
+      memset(input, 0, strlen(input));
       return error(request, "403 Forbidden",
                    "HTTPS CA and token staging require encrypted RF administration");
     }
@@ -230,7 +242,10 @@ esp_err_t execute(httpd_req_t *request) {
   int expected = Idle;
   if (!state.compare_exchange_strong(expected, Running))
     return error(request, "429 Too Many Requests", "Mast command mailbox busy");
-  strcpy(command, input);
+  if (storage.large) {
+    bulkBody = storage.large;
+    storage.large = nullptr;
+  } else strcpy(command, input);
   reply = {};
   state = Pending;
   const uint32_t started = millis();
@@ -395,12 +410,18 @@ void serviceMastWeb(MastAdmin &admin) {
   if (ticket) admin.acknowledged(ticket, acknowledgedOK.load());
   int expected = Pending;
   if (state.compare_exchange_strong(expected, Running)) {
-    admin.execute(command, reply, 0, MastAdmin::Transport::AuthenticatedWeb);
+    const char *input = bulkBody ? bulkBody->text : command;
+    if (!strncmp(input, "bulk ", 5) && strcmp(input, "bulk api"))
+      admin.bulk(input + 5, reply);
+    else
+      admin.execute(input, reply, 0, MastAdmin::Transport::AuthenticatedWeb);
+    releaseRoleStorage(bulkBody);
     expected = Running;
     if (!state.compare_exchange_strong(expected, Done)) {
       admin.acknowledged(reply.ticket, false); state = Idle;
     }
   } else if (state.load() == Abandoned) {
+    releaseRoleStorage(bulkBody);
     admin.acknowledged(reply.ticket, false);
     state = Idle;
   }

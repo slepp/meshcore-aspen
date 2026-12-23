@@ -26,12 +26,20 @@ const native=text=>{
   if(text==='status') return 'roles applied=7 saved=3 generation=18446744073709551614 bot-saved=1 PHY=912525000,250000,7,5,2 effective-gen=1 temp=0';
   if(text==='bot status') return 'bot applied=1 saved=1 ready=1 state=ready';
   if(text==='role name repeater') return 'Name: <img src=x onerror=alert(1)>';
+  if(text==='bulk api') return 'Bulk v1 cells=64 bytes=3072 timeout=120';
+  if(text.startsWith('bulk lua ')) {
+    const [, ,id,base,length,digest,encoded]=text.split(' '), bytes=Buffer.from(encoded,'hex');
+    assert.equal(hash(bytes),digest); assert.equal(+length,bytes.length);
+    assert.equal(id,upload.id); assert.equal(+base,upload.next);
+    bytes.copy(upload.bytes,+base*48); upload.next+=Math.ceil(bytes.length/48);
+    return 'ACK '+id+' next='+upload.next;
+  }
   if(text==='source api') return 'API named-commands-v1 lua=5.5.1 commands=8 arguments=4 source-bytes=4096 runtime=shared-v1';
   if(text==='source api package') return 'Package api=named-commands-v1 caps=cmdmeta,modules,kv,timers,reminders';
   if(text==='source api modules') return 'Modules declare=module require=declared-only count=8 envelope=4096';
   if(text==='source metadata') return 'PLAIN schema=unknown';
   if(text==='source hash') return `SHA256 ${hash(source)} gen=${generation}`;
-  if(text==='source status') return `gen=${generation} active=0 prev=3 size=${source.length} upload=${upload?.id||'none'} next=${upload?.next||0}/${upload?Math.ceil(upload.size/48):0}; source durably saved and active`;
+  if(text==='source status') return `gen=${generation} active=0 prev=3 size=${source.length} upload=${upload?.id||'none'} next=${upload?.next||0}/${upload?Math.ceil(upload.size/48):0} state=active; source durably saved and active`;
   if(text.startsWith('source read ')) return 'DATA '+source.subarray(+text.split(' ')[2]*48,(+text.split(' ')[2]+1)*48).toString('hex');
   if(text.startsWith('source begin ')) {
     const [, ,id,size,digest]=text.split(' ');
@@ -80,7 +88,7 @@ const server=http.createServer(async(req,res)=>{
       updateState={...updateState,state:'idle',size:0,received:0,reboot_ready:false,boot_health:'pending',running_sha256:updateState.sha256,running_size:updateState.size};
       return;
     }
-    assert.equal(req.url,'/admin/command'); assert(/^[\x20-\x7e]{1,162}$/.test(text));
+    assert.equal(req.url,'/admin/command'); assert(/^[\x20-\x7e]{1,162}$/.test(text) || (/^bulk lua /.test(text) && text.length<6272));
     if(timeout) {res.writeHead(504);res.end('Command outcome unknown; inspect status before retry');return;}
     res.end(native(text));
   } catch(e) {errors.push(e);res.writeHead(500);res.end('Fixture error');}
@@ -154,6 +162,7 @@ try {
   assert(!requests.some(r=>r.text==='source read 86'));
   await evaluate(`document.getElementById('source').value="function hello(name) reply(name) end";document.getElementById('source').dispatchEvent(new Event('input'));`);
   await click('source-stage');
+  assert(requests.some(r=>r.text.startsWith('bulk lua ')));
   assert.equal(requests.filter(r=>r.text.startsWith('source commit ')).length,0);
   await evaluate(`document.getElementById('source').value='KEEP NEWER EDITS'`);
   await click('source-install');

@@ -94,8 +94,9 @@ readback, so the page labels its displayed profile **effective**.
 2. Edit source, select **Load installed source**, or **Use hello example**.
    Download the editor draft before closing the tab; drafts are memory-only.
 3. Select **Upload draft** and confirm the exact byte count/hash.
-   It sends `source begin` and numbered 48-byte chunks, honoring durable
-   `ACK ... next=N` progress. This does **not** validate or activate code.
+   The editor starts at the last saved position and sends up to 3072 bytes per
+   request. If the connection drops, check pending changes and upload the same
+   draft to resume. The current program keeps running during upload.
 4. Select **Install uploaded draft** and confirm again. This commits
    the uploaded snapshot, not newer edits in the editor, then polls native
    status and checks the selected hash and changed generation. Before commit,

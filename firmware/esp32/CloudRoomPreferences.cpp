@@ -8,6 +8,8 @@
 #include "RoleIdentity.h"
 #include "RoleStorage.h"
 #include "MastSource.h"
+#include "DeploymentFile.h"
+#include "TransferBlock.h"
 #include <Arduino.h>
 #include <SPIFFS.h>
 #include <Utils.h>
@@ -18,7 +20,7 @@
 
 namespace onchip {
 namespace {
-constexpr char Stage[] = "/cloudroom.stage";
+
 struct Journal {
   uint8_t magic[4]{'C','R','J',1}, file = 0, reserved[3]{};
   uint8_t digest[32]{}, checksum[32]{};
@@ -37,7 +39,17 @@ const CloudRoomConfiguration *bootActive;
 bool bootRead;
 #endif
 uint8_t uploadDigest[32]{};
-bool uploading;
+Settings *staging;
+size_t received;
+uint32_t lastChunkAt;
+void discardUpload() {
+  releaseRoleStorage(staging);
+  received = 0;
+  memset(uploadDigest, 0, sizeof(uploadDigest));
+}
+void expireUpload() {
+  if (staging && uint32_t(millis() - lastChunkAt) >= TransferIdleMs) discardUpload();
+}
 void wipe(void *data, size_t size) {
   auto *bytes = static_cast<volatile uint8_t *>(data);
   while (size--) *bytes++ = 0;
@@ -55,6 +67,7 @@ void digest(const void *data, size_t size, uint8_t hash[32]) {
 void filename(uint8_t index, char (&path)[24]) {
   snprintf(path, sizeof(path), "/cloudroom-%u.bin", index);
 }
+bool decodeSettings(Settings &settings, size_t size, uint8_t &version);
 // Reads a version 1 or 2 file. The result is always version 2 in memory; its digest
 // field holds the digest of the bytes on disk. `version` reports the file's version.
 bool read(const char *path, Settings &settings, uint8_t &version) {
@@ -63,6 +76,10 @@ bool read(const char *path, Settings &settings, uint8_t &version) {
   const size_t size = file.size();
   if ((size != V1Size && size != V2Size) ||
       file.read(reinterpret_cast<uint8_t *>(&settings), size) != size || file.size() != size) return false;
+  return decodeSettings(settings, size, version);
+}
+bool decodeSettings(Settings &settings, size_t size, uint8_t &version) {
+  if (size != V1Size && size != V2Size) return false;
   uint8_t hash[32];
   if (size == V1Size) {
     auto &old = reinterpret_cast<CloudRoomSettings &>(settings);
@@ -146,12 +163,7 @@ bool publish(const Settings &settings, char *reply, size_t capacity) {
   }
   const uint8_t next = state == Saved::None ? 1 : journal.file ^ 1;
   char path[24]; filename(next, path);
-  auto file = SPIFFS.open(path, "w");
-  if (!file) {
-    snprintf(reply, capacity, "Error: cloud room settings file unavailable; saved selection unchanged"); return false;
-  }
-  const bool written = file.write(reinterpret_cast<const uint8_t *>(encoded.value), size) == size;
-  file.flush(); file.close();
+  const bool written = writeDeploymentBlock(path, 0, reinterpret_cast<const uint8_t *>(encoded.value), size);
   if (!written || !read(path, *previous.value, version) || memcmp(previous.value->digest, newDigest, 32)) {
     snprintf(reply, capacity, "Error: cloud room settings write/readback failed; saved selection unchanged"); return false;
   }
@@ -398,9 +410,10 @@ bool cloudRoomPublishSettings(CloudRoomSettingsV2 &settings, char *reply, size_t
   }
   return publish(settings, reply, capacity);
 }
-bool cloudRoomUploadStaged() { return uploading; }
+bool cloudRoomUploadStaged() { expireUpload(); return staging; }
 #endif
 bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capacity) {
+  expireUpload();
   const auto error = [&](const char *message) { snprintf(reply, capacity, "Error: %s", message); return true; };
   if (!strcmp(command, "config api") || !strcmp(command, "config api 2")) {
 #if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
@@ -427,7 +440,7 @@ bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capaci
       snprintf(reply, capacity, "Cloud room saved=%u enabled=%u aliases=%u live=%u upload=%u apply=%s",
           unsigned(state == Saved::Valid), state == Saved::Valid ? unsigned(buffer.value->enabled) : 0,
           state == Saved::Valid ? unsigned(buffer.value->count) : 0,
-          cloudRoomAliases(), unsigned(uploading),
+          cloudRoomAliases(), unsigned(staging != nullptr),
 #if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
           "restart");
 #else
@@ -437,7 +450,7 @@ bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capaci
     return true;
   }
   if (!strcmp(command, "config retain")) {
-    if (uploading) return error("cloud room upload in progress; commit or abort it first");
+    if (staging) return error("cloud room upload in progress; commit or abort it first");
     {
       SettingsBuffer existing;
       if (!existing.value) return error("cloud room settings allocation failed");
@@ -464,7 +477,7 @@ bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capaci
 #endif
   if (!strncmp(command, "enable ", 7)) {
     if (strcmp(command + 7, "on") && strcmp(command + 7, "off")) return error("cloudroom enable on|off");
-    if (uploading) return error("cloud room upload in progress; commit or abort it first");
+    if (staging) return error("cloud room upload in progress; commit or abort it first");
     SettingsBuffer buffer;
     if (!buffer.value) return error("cloud room settings allocation failed");
     Journal journal;
@@ -475,28 +488,24 @@ bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capaci
     publish(*buffer.value, reply, capacity); return true;
   }
   if (!strcmp(command, "config abort")) {
-    if (SPIFFS.exists(Stage) && !SPIFFS.remove(Stage)) return error("cloud room staging file removal failed");
-    uploading = false; wipe(uploadDigest, sizeof(uploadDigest));
+    discardUpload();
     snprintf(reply, capacity, "Cloud room upload discarded; saved selection unchanged"); return true;
   }
   if (!strncmp(command, "config begin ", 13)) {
     uint8_t hash[32];
     if (!unhex(command + 13, hash, 32)) return error("cloudroom config begin SHA256 requires 64 lowercase hex digits");
-    if (uploading && !memcmp(hash, uploadDigest, 32)) {
-      auto file = SPIFFS.open(Stage, "r");
-      if (!file || file.size() > V2Size) return error("cloud room staging file invalid; abort upload");
-      snprintf(reply, capacity, "Cloud room upload ready received=%u", unsigned(file.size())); return true;
+    if (staging && !memcmp(hash, uploadDigest, 32)) {
+      lastChunkAt = millis();
+      snprintf(reply, capacity, "Cloud room upload ready received=%u", unsigned(received)); return true;
     }
-    if (uploading) return error("cloud room upload in progress; abort it before replacing");
-    auto file = SPIFFS.open(Stage, "w");
-    if (!file) return error("cloud room staging file unavailable");
-    file.flush();
-    if (file.size()) return error("cloud room staging file truncation failed");
-    uploading = true; memcpy(uploadDigest, hash, 32);
+    if (staging) return error("cloud room upload in progress; abort it before replacing");
+    staging = allocateRoleStorage<Settings>("cloud-room upload");
+    if (!staging) return error("cloud room upload buffer unavailable");
+    lastChunkAt = millis(); memcpy(uploadDigest, hash, 32);
     snprintf(reply, capacity, "Cloud room upload ready received=0"); return true;
   }
   if (!strncmp(command, "config chunk ", 13)) {
-    if (!uploading) return error("cloud room upload not started; use config begin");
+    if (!staging) return error("cloud room upload not started; use config begin");
     char identifier[65]; hashText(uploadDigest, identifier);
     if (strlen(command + 13) < 18 || strncmp(command + 13, identifier, 16) || command[29] != ' ')
       return error("cloud room upload ID differs; inspect config status");
@@ -511,43 +520,36 @@ bool cloudRoomPreferencesCommand(const char *command, char *reply, size_t capaci
         !(index == LastChunk && (count == V1Size - offset || count == V2Size - offset)))
       return error("cloud room chunk size or hex invalid");
     struct Chunk {
-      uint8_t bytes[ChunkBytes]{}, actual[ChunkBytes]{};
+      uint8_t bytes[ChunkBytes]{};
       ~Chunk() { wipe(this, sizeof(*this)); }
     } chunk;
     auto &bytes = chunk.bytes;
     if (!unhex(end + 1, bytes, count)) return error("cloud room chunk size or hex invalid");
-    auto file = SPIFFS.open(Stage, "r");
-    if (!file || file.size() > V2Size) return error("cloud room staging file invalid; abort upload");
-    const size_t received = file.size();
+    auto *raw = reinterpret_cast<uint8_t *>(staging);
     if (offset < received) {
-      if (count > received - offset || !file.seek(offset) || file.read(chunk.actual, count) != count ||
-          memcmp(chunk.actual, bytes, count)) return error("cloud room repeated chunk differs");
+      if (count > received - offset || memcmp(raw + offset, bytes, count))
+        return error("cloud room repeated chunk differs");
     } else {
-      file.close();
       if (offset != received) return error("cloud room chunk out of order");
-      file = SPIFFS.open(Stage, "a");
-      if (!file || file.write(bytes, count) != count) {
-        return error("cloud room chunk write failed; inspect upload before retry");
-      }
-      file.flush();
+      memcpy(raw + offset, bytes, count);
+      received += count;
     }
-    snprintf(reply, capacity, "Cloud room chunk saved received=%u", unsigned(file.size())); return true;
+    lastChunkAt = millis();
+    snprintf(reply, capacity, "Cloud room chunk buffered received=%u", unsigned(received)); return true;
   }
   if (!strncmp(command, "config commit ", 14)) {
-    if (!uploading) return error("cloud room upload not started; inspect config hash");
+    if (!staging) return error("cloud room upload not started; inspect config hash");
     char identifier[65]; hashText(uploadDigest, identifier);
     if (strlen(command + 14) != 16 || strncmp(command + 14, identifier, 16))
       return error("cloud room upload ID differs; inspect config status");
     SettingsBuffer buffer;
     if (!buffer.value) return error("cloud room settings allocation failed");
     uint8_t version = 0;
-    if (!read(Stage, *buffer.value, version) || memcmp(buffer.value->digest, uploadDigest, 32))
+    memcpy(buffer.value, staging, received);
+    if (!decodeSettings(*buffer.value, received, version) || memcmp(buffer.value->digest, uploadDigest, 32))
       return error("cloud room upload fields, size or SHA256 invalid; saved selection unchanged");
     if (!certificates(*buffer.value)) return error("cloud room CA certificate invalid; saved selection unchanged");
-    if (publish(*buffer.value, reply, capacity)) {
-      uploading = false; wipe(uploadDigest, sizeof(uploadDigest));
-      if (!SPIFFS.remove(Stage)) return error("cloud room settings saved; staging cleanup failed; restart to apply");
-    }
+    if (publish(*buffer.value, reply, capacity)) discardUpload();
     return true;
   }
   if (!strncmp(command, "config", 6)) return error("cloudroom config api|status|hash|begin SHA256|chunk ID16 INDEX HEX|commit ID16|abort");

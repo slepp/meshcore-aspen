@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "MastAdmin.h"
+#if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
+#include "CloudRoomPreferences.h"
+#endif
 #include "EspPacketPrograms.h"
 #include "ObserverConfig.h"
 #if MESHCORE_NODE_BACKUP
@@ -1550,11 +1553,103 @@ void MastAdmin::setupCommand(const char *command, Reply &reply) {
   strcpy(reply.text, "Saved public setup; identities, settings and files retained. Save mqtt and HTTPS settings before generic update");
 #endif
 }
+void MastAdmin::Window::part(const char *text) {
+  char tag[17], encoded[97], extra;
+  unsigned index;
+  uint8_t bytes[TransferCell];
+  if (sscanf(text, "%16[0-9a-f] %2u %96s %c", tag, &index, encoded, &extra) != 3 ||
+      strlen(tag) != 16 || index >= TransferCells) return;
+  const size_t count = strlen(encoded) / 2;
+  if (!count || !hex(encoded, bytes, count)) return;
+  block.expire(millis());
+  if (!block.bytes || strcmp(key, tag)) {
+    block.clear();
+    memset(lengths, 0, sizeof(lengths));
+    strcpy(key, tag);
+  }
+  if (block.acquire(millis())) {
+    memcpy(block.bytes.get() + index * TransferCell, bytes, count);
+    lengths[index] = count;
+  }
+  clearSecret(bytes, sizeof(bytes));
+  clearSecret(encoded, sizeof(encoded));
+}
+
+// The web mailbox supplies a complete block. On radio, only this request
+// crosses the durable replay barrier. Parts alone cannot execute commands.
+void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8_t *sender) {
+  reply = {};
+  char kind[9], id[17], digest[65];
+  unsigned base, size;
+  int end = 0;
+  uint8_t expected[32], actual[32];
+  if (!ready_ || (window && !management_->authenticatedNativeSender(sender)) ||
+      sscanf(text, "%8s %16[0-9a-f] %5u %4u %64[0-9a-f]%n",
+             kind, id, &base, &size, digest, &end) != 5 || strlen(id) != 16 ||
+      !hex(digest, expected, 32) || !size || size > TransferBytes || base > 65535 ||
+      (window ? text[end] != 0 : text[end] != ' ')) {
+    strcpy(reply.text, "Error: invalid transfer block"); return;
+  }
+  const char *prefix = !strcmp(kind, "lua") ? "source" :
+                       !strcmp(kind, "wasm") ? "source wasm" :
+                       !strcmp(kind, "packet0") ? "packet 0" :
+                       !strcmp(kind, "packet1") ? "packet 1" :
+                       !strcmp(kind, "data") ? "data" :
+                       window && !strcmp(kind, "room") ? "cloudroom config" : nullptr;
+  if (!prefix) { strcpy(reply.text, "Error: unsupported block destination"); return; }
+  TransferBlock web;
+  const uint8_t *bytes;
+  if (window) {
+    window->block.expire(millis());
+    const bool match = window->block.bytes && !strncmp(window->key, digest, 16);
+    uint64_t missing = 0;
+    for (size_t i = 0; i * TransferCell < size; ++i)
+      if (!match || window->lengths[i] != std::min(TransferCell, size - i * TransferCell))
+        missing |= uint64_t(1) << i;
+    if (missing) {
+      snprintf(reply.text, sizeof(reply.text), "MISS %.16s %016" PRIx64, digest, missing);
+      return;
+    }
+    bytes = window->block.bytes.get();
+  } else {
+    if (!web.acquire(millis()) || !hex(text + end + 1, web.bytes.get(), size)) {
+      strcpy(reply.text, "Error: invalid web block bytes or buffer unavailable"); return;
+    }
+    bytes = web.bytes.get();
+  }
+  mesh::Utils::sha256(actual, 32, bytes, size);
+  if (memcmp(actual, expected, sizeof(actual))) {
+    if (window) window->block.clear();
+    snprintf(reply.text, sizeof(reply.text), "RESEND %.16s", digest);
+    return;
+  }
+  // Feed only the allowlisted receiver. Its own length, duplicate, offset,
+  // authorization and publication checks also apply to bulk requests.
+  for (size_t off = 0; off < size; off += TransferCell) {
+    char cell[TextLimit + 1];
+    int n = snprintf(cell, sizeof(cell), "%s chunk %s %u ", prefix, id, unsigned(base + off / TransferCell));
+    const size_t count = std::min(TransferCell, size - off);
+    constexpr char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < count; ++i) {
+      cell[n++] = digits[bytes[off+i] >> 4];
+      cell[n++] = digits[bytes[off+i] & 15];
+    }
+    cell[n] = 0;
+    execute(cell, reply, 0, window ? Transport::NativeEncrypted : Transport::AuthenticatedWeb, sender);
+    clearSecret(cell, sizeof(cell));
+    if (!strncmp(reply.text, "Error:", 6)) return;
+  }
+  if (window) window->block.clear();
+}
+
 void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob,
                         Transport transport, const uint8_t *nativeSender, size_t replyCapacity) {
   reply = {};
   if (!ready_) {
     strcpy(reply.text, "Error: mast replay storage invalid; administration disabled"); return;
+  }
+  if (input && !strcmp(input, "bulk api")) {
+    strcpy(reply.text, "Bulk v1 cells=64 bytes=3072 timeout=120"); return;
   }
   if (!input || strlen(input) > TextLimit) {
     strcpy(reply.text, "Error: CLI text exceeds 162 bytes"); return;
@@ -1713,7 +1808,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
   } else if (!strncmp(command, "get ", 4) || !strncmp(command, "set ", 4)) {
     preferenceCommand(command, reply, transport, invokingBotJob);
   } else if (!strncmp(command, "source ", 7)) {
-    source_.execute(command + 7, reply.text, sizeof(reply.text));
+    const bool status = !strcmp(command + 7, "status") || !strcmp(command + 7, "wasm status");
+    source_.execute(command + 7, reply.text, status ? std::min(replyCapacity, sizeof(reply.text)) : sizeof(reply.text));
   } else if (!strncmp(command, "role ", 5)) {
     roleCommand(command + 5, reply, transport, nativeSender, invokingBotJob);
   } else if (!strcmp(command, "telemetry") || !strncmp(command, "telemetry ", 10)) {
@@ -2382,6 +2478,9 @@ void MastAdmin::serviceScheduledRestart() {
 #endif
 }
 void MastAdmin::loop() {
+#if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
+  cloudRoomUploadStaged(); // Reclaim an abandoned private settings upload.
+#endif
   source_.loop();
   serviceScheduledRestart();
   const uint32_t now = millis();
