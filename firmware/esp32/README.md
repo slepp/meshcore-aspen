@@ -62,7 +62,7 @@ programs, HTTPS and the native shared-room frontend. Configure services at
 runtime; replacements and enable selections survive restart.
 [Build and provision it](PUBLIC_SETUP.md#build-and-offline-checks) with a private
 setup record, then use authenticated Management for changes. Network calls
-need configured HTTPS endpoints; [room frontends](../../services/shared-room/NATIVE.md)
+need configured HTTPS endpoints; [room frontends](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md)
 need a private alias profile. Unconfigured services remain disabled.
 
 Its socket budget leaves one external KISS connection (several logical MKISS

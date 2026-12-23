@@ -1,0 +1,3 @@
+[submodule "services/shared-room"]
+	path = services/shared-room
+	url = https://github.com/slepp/aspen-shared-room.git

@@ -74,7 +74,7 @@ The generic image reserves two room sockets, one HTTPS connection, one KISS
 connection, two companion clients and two live dashboard viewers within the
 SDK socket budget. MKISS can carry several logical host ports over the one
 KISS connection. Disabled services keep the image's capacity reservation.
-See [native frontend configuration](services/shared-room/NATIVE.md) and
+See [native frontend configuration](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md) and
 [native service registration](firmware/runtime/NATIVE_SERVICES.md).
 
 A node reaches a shared room in one of two ways. A saved profile carries a
@@ -86,8 +86,8 @@ a token and forwards opaque packets over WSS. A node that converted its Room
 role stops that role while the shared room is enabled and resumes it after
 `unlink`. The Worker's `Registry` Durable Object keeps codes, quotas and the
 room index; each hosted room has its own Durable Object, and neither is on the
-frame path of a static room. See [self-hosting](services/shared-room/SELF_HOSTING.md)
-and [room-key custody](services/shared-room/TRUST.md#hosted-rooms).
+frame path of a static room. See [self-hosting](https://github.com/slepp/aspen-shared-room/blob/main/SELF_HOSTING.md)
+and [room-key custody](https://github.com/slepp/aspen-shared-room/blob/main/TRUST.md#hosted-rooms).
 
 ## A bot command and its reply
 
@@ -246,8 +246,8 @@ radio cursor. Cursor/session state remains in Worker SQLite when a radio
 disappears; joining again can resume history. Disconnect invalidates unsent
 frontend operations by generation. A transmission whose outcome is uncertain
 is not replayed automatically. See the
-[native frontend](services/shared-room/NATIVE.md) and
-[web delivery interface](services/shared-room/WEB.md).
+[native frontend](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md) and
+[web delivery interface](https://github.com/slepp/aspen-shared-room/blob/main/WEB.md).
 
 ## Proposed desktop RF and DMs
 
@@ -274,6 +274,6 @@ explicit tower selection and a persisted outbox. The first valid recipient
 ACK ends the delivery race; an uncertain transmission remains uncertain
 across reconnect. Offline store-and-forward and any migration of existing
 desktop keys still need decisions before implementation. The
-[focused proposal](services/shared-room/DESKTOP_RF_DM.md) records those choices.
+[focused proposal](https://github.com/slepp/aspen-shared-room/blob/main/DESKTOP_RF_DM.md) records those choices.
 The native service registry's second slot is available for a future module,
 but does not supply a tower API or DM service by itself.

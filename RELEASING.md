@@ -25,18 +25,27 @@ fixtures and remove any live credentials or private deployment records.
 Keep local configurations, signing seeds, backups and build outputs outside
 the source archive.
 
-An Aspen release that changes the shared-room protocol ships with its Worker.
-Deploy the matching Worker from `services/shared-room` before announcing the
-firmware (`npm run setup` for a self-hosted Worker; the hosted Worker's
-`aspen.ve6slp.ca` deployment uses its own name, `ROOM_KEK` and Durable Object
-namespace). State the minimum Worker version in the release notes; a node
-reports the Worker's version with `cloudroom probe`. Never deploy the hosted
-Worker over the project's static `aspen-shared-room` Worker.
+The shared-room Worker lives in
+[aspen-shared-room](https://github.com/slepp/aspen-shared-room). `services/shared-room`
+is a Git submodule pinned to the version this source is tested with. For an
+Aspen release that changes the shared-room protocol, update that pin and deploy
+the same Worker version from a clean `aspen-shared-room` checkout before announcing the
+firmware (`npm run setup` for a self-hosted Worker). State the minimum Worker version
+in the release notes; a node reports the Worker's version with
+`cloudroom probe`.
 
 After a change to the shared-room code on either side, `make -C firmware/esp32
 cloudroom-e2e-test` runs the join, create, convert, unlink, self-hosted and
 legacy-provider flows between node code and a local Worker. It takes a few
-minutes and needs `npm ci` in `services/shared-room`.
+minutes and needs the submodule and its dependencies:
+
+```sh
+git submodule update --init services/shared-room
+npm --prefix services/shared-room ci
+```
+
+To test against another Worker version, check out its tag in
+`services/shared-room` and commit the new pin with any matching client change.
 
 Retain the copyright notices and licenses listed in
 [THIRD_PARTY.md](THIRD_PARTY.md).

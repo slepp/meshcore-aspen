@@ -201,7 +201,7 @@ cloudroom-e2e-agent:
 		$(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o $(addprefix $(PHY_BUILD)/crypto/,$(addsuffix .o,$(LIFECYCLE_UNITS))) \
 		$(addprefix $(PHY_BUILD)/ed/,$(addsuffix .o,$(LIFECYCLE_ED))) -o "$(TEST_BUILD)/cloudroom-e2e-agent-provider"
 	@echo "$(TEST_BUILD)/cloudroom-e2e-agent"
-# The lifecycle against a local Worker (`wrangler dev`): minutes, needs `npm ci` in services/shared-room.
+# The lifecycle against a local Worker (`wrangler dev`): minutes, needs the services/shared-room submodule and its `npm ci`.
 .PHONY: cloudroom-e2e-test
 cloudroom-e2e-test: cloudroom-e2e-agent
 	cd $(ROOT)/services/shared-room && E2E_AGENT="$(TEST_BUILD)/cloudroom-e2e-agent" \

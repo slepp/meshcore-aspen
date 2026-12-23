@@ -41,7 +41,7 @@ that backup onto different hardware makes a second node with the same
 identity. Run `cloudroom unlink ALIAS` on the old node, or have an owner
 `cloudroom revoke` it, before the replacement connects. A room created on a
 Worker keeps its key there, outside the backup; back up the Worker's `ROOM_KEK` separately
-([self-hosting](services/shared-room/SELF_HOSTING.md#back-up-room_kek)).
+([self-hosting](https://github.com/slepp/aspen-shared-room/blob/main/SELF_HOSTING.md#back-up-room_kek)).
 
 **These exports include private identities and credentials.** Keep both the
 encrypted file and operator seed private, with a separate copy of each.

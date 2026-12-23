@@ -88,8 +88,8 @@ separate WiFi modem. Both use the same shared-radio protocol.
   [Grafana dashboards](dashboards/grafana/README.md).
 - **Share a room across your nodes:** send `cloudroom join`, `create` or
   `convert` from the companion app and any Aspen node with WiFi serves the same
-  room ([shared rooms](services/shared-room/NATIVE.md)). Use the hosted service
-  or [deploy your own](services/shared-room/SELF_HOSTING.md) in one command.
+  room ([shared rooms](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md)). Use the hosted service
+  or [deploy your own](https://github.com/slepp/aspen-shared-room/blob/main/SELF_HOSTING.md) in one command.
 - **Share room history:** [Aspen Rooms](https://aspen.ve6slp.ca) connects browser
   and [terminal clients](clients/room-tui/README.md) with radio frontends through
   a shared room service.
