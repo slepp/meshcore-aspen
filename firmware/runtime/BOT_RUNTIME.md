@@ -3098,14 +3098,16 @@ pending repeater request. Its ten-second response timer starts when the probe is
 A second waiting command receives a busy reply. Cancelling the command or
 revoking its radio permission while it waits prevents its probe.
 
-On Aspen, the companion keeps the latest signed advert for each of its bounded
-contact slots in PSRAM and exports it immediately. It checkpoints pending
-adverts and contact metadata after five minutes from the first change, with a
-five-minute retry after a failed write. A controlled flush writes adverts before
+On Aspen, the companion keeps each contact’s latest signed advert in PSRAM
+and exports it immediately. The companion and bot save new contacts, remote
+adverts and route changes five minutes after the first change. Repeated
+local adverts with identical payloads can wait up to an hour. Later updates
+can shorten the wait. A clean table needs no write. After a failed write the
+node retries in five minutes. A controlled flush writes adverts before
 metadata. Previous files remain available during publication; completed advert
 writes remove their temporary previous copy. Existing raw advert files and
 legacy contact records remain readable after an application rollback.
 
-Pine's separate companion store uses its existing journal with the same
+Pine's separate companion store uses its existing journal with a
 five-minute checkpoint interval. Host Base roles retain their existing host
 storage policy.

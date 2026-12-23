@@ -324,6 +324,17 @@ def generate(upstream, target):
                         '                     radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");',
                         '  // Physical RX gain is owned and reported by the shared modem.')
                 if role != "companion":
+                    # A stream of logins must not postpone an ACL change indefinitely.
+                    text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",
+                                        "if (!dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);")
+                    if role == "room":
+                        # Only admins are persisted. An admin demotion must still be saved.
+                        text = replace_once(text, "      client->permissions &= ~0x03;",
+                                            "      const bool was_admin = client->isAdmin();\n"
+                                            "      client->permissions &= ~0x03;")
+                        text = replace_once(text, "      if (!dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);\n    }",
+                                            "      if ((was_admin || client->isAdmin()) && !dirty_contacts_expiry)\n"
+                                            "        dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);\n    }")
                     for timer in ("next_flood_advert", "next_local_advert"):
                         text = replace_once(
                             text, f"if ({timer} && millisHasNowPassed({timer}))",
@@ -505,7 +516,19 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                                     "  unsigned long dirty_contacts_expiry;\n"
                                     "  onchip::CompanionAdvertCache<MAX_CONTACTS> pending_adverts;\n"
                                     "  onchip::CompanionCheckpoint<MAX_CONTACTS> checkpoint;\n"
-                                    "  void onchipDirtyContacts() { if (!dirty_contacts_expiry) dirty_contacts_expiry = millis() + 300000; }")
+                                    """  onchip::ContactRefresh local_adverts;
+  bool local_refresh = false;
+  void onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp,
+                    const uint8_t* data, size_t len) override {
+    const auto *known = lookupContactByPubKey(id.pub_key, PUB_KEY_SIZE);
+    if (!known || timestamp > known->last_advert_timestamp)
+      local_refresh = local_adverts.observe(*packet, known && known->type != ADV_TYPE_NONE);
+    BaseChatMesh::onAdvertRecv(packet, id, timestamp, data, len);
+    local_refresh = false;
+  }
+  void onchipDirtyContacts() {
+    onchip::ContactRefresh::schedule(dirty_contacts_expiry, millis(), local_refresh);
+  }""")
                 text = replace_once(text, "  void saveContacts();", "  bool saveContacts();")
             if role == "companion" and path.name == "MyMesh.cpp":
                 text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",

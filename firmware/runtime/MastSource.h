@@ -50,8 +50,12 @@ private:
   WriteResult writeBlock() const;
   void finishBlock(WriteResult result, char *reply, size_t capacity);
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
-  bool writing_ = false;
-  std::atomic<bool> written_{false};
+  enum class Storage { Idle, Block, Metadata } storage_ = Storage::Idle;
+  std::atomic<bool> storageDone_{false};
+  bool startStorage(Storage operation);
+  void runStorage();
+  bool compatible_ = false;
+  char metadataError_[96]{};
   WriteResult writtenResult_ = WriteResult::FileError;
   uint32_t sequence_ = 0;
   char receipt_[96]{};
@@ -103,6 +107,7 @@ private:
   char outcome_[192] = "bundled source";
   void queueValidation(uint8_t candidate);
   bool startValidation(uint8_t candidate);
+  bool checkCandidate(char *error, size_t capacity) const;
   bool metadata(uint8_t slot, MastPackageMetadata &value, char *error, size_t capacity) const;
   bool compatible(const MastPackageMetadata &active, const MastPackageMetadata &candidate,
                   bool rollback, char *error, size_t capacity) const;

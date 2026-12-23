@@ -3102,7 +3102,8 @@ static void runtime_management_password() {
 static void bot_facing_owner_admin() {
   BotRadioPolicy originalRadio; assert(loadBotRadioPolicy(originalRadio));
   auto radio = originalRadio; radio.airtimeMs = 3600; assert(saveBotRadioPolicy(radio));
-  BetaFixture f;
+  // The TX-gated reboot flushes every enabled role, including the repeater.
+  BetaFixture f(true);
   Peer owner, outsider;
   for (auto *peer : {&owner, &outsider}) {
     const auto advert = peer->advert();
@@ -3435,6 +3436,27 @@ struct MastReplayStorageTest {
       MastAdmin restarted;
       assert(restarted.loadReplay()); expect(restarted, 2000);
       assert(filesystem_test::files.size() == 2 && identity_test::usedEntries() == 318);
+      // Native writes complete inline, but dispatch must consume the receipt
+      // before a new timestamp can become visible or another save can start.
+      restarted.ready_ = true;
+      const auto *key = replay.peers[0].key;
+      assert(!restarted.startTimestamp(key, 2000));
+      const auto ticket = restarted.startTimestamp(key, 2001);
+      assert(ticket);
+      assert(restarted.lastTimestamp(key) == 2000);
+      assert(!restarted.startTimestamp(key, 2002));
+      bool accepted = false;
+      assert(restarted.pollTimestamp(ticket, accepted) && accepted);
+      assert(restarted.lastTimestamp(key) == 2001);
+      filesystem_test::writeLimit = 1;
+      const auto failedTicket = restarted.startTimestamp(key, 2002);
+      assert(failedTicket && failedTicket != ticket);
+      assert(restarted.pollTimestamp(ticket, accepted) && !accepted);
+      assert(restarted.pollTimestamp(failedTicket, accepted) && !accepted && !restarted.ready());
+      assert(!restarted.startTimestamp(key, 2003));
+      clear();
+      MastAdmin recovered;
+      assert(recovered.loadReplay()); expect(recovered, 2001);
     }
     clear();
     identity_test::durable = baseline; filesystem_test::files = files;
@@ -3710,7 +3732,9 @@ static void management_native_acl() {
       identity_test::failCommit = failure == 0;
       identity_test::afterCommit = failure == 1 ? +[] { identity_test::failRead = true; } :
           failure == 2 ? +[] { identity_test::durable.at({"mc-mast-admin", "replay"})[8] ^= 1; } : nullptr;
-      assert(!f.management.admin().rememberTimestamp(owners[4].self_id.pub_key, timestamp));
+      const auto failed = f.management.admin().startTimestamp(owners[4].self_id.pub_key, timestamp);
+      bool accepted = true;
+      assert(failed && f.management.admin().pollTimestamp(failed, accepted) && !accepted);
       assert(!f.management.admin().ready());
       identity_test::failCommit = identity_test::failRead = false; identity_test::afterCommit = nullptr;
     }

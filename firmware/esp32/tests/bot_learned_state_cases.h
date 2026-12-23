@@ -122,6 +122,24 @@ static void native_learned_state() {
 static void learned_state_storage() {
   const auto files = filesystem_test::files;
   filesystem_test::files.clear();
+  // Timestamp-only local refreshes coalesce. Neither a steady stream of
+  // repeats nor a later route change can move the deadline into the future.
+  {
+    const uint32_t start = UINT32_MAX - 200;
+    BotLearnedState soft;
+    assert(soft.wait(start) == UINT32_MAX);
+    soft.changed(start, true);
+    soft.changed(start + 1000, true);
+    assert(soft.wait(start + 1000) == ContactRefresh::RefreshMs - 1000);
+    soft.changed(start + 2000);
+    assert(soft.wait(start + 2000) == BotLearnedState::CheckpointMs);
+    soft.changed(start + 3000, true);
+    assert(soft.wait(start + 3000) == BotLearnedState::CheckpointMs - 1000);
+    BotLearnedState late;
+    late.changed(start, true);
+    late.changed(start + ContactRefresh::RefreshMs - 1);
+    assert(late.wait(start + ContactRefresh::RefreshMs - 1) == 1);
+  }
   uint8_t owner[32]{1}; BotLearnedState cache;
   cache.load(owner); cache.changed(1000);
   assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, false) && cache.dirty);

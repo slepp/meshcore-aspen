@@ -100,6 +100,17 @@ struct Management::Core : mesh::Mesh {
     MastAdmin::Reply reply;
     MastAdmin::Window window;
   } sessions[MastAdmin::SessionSlots];
+  // One outstanding replay journal write. Only dispatch owns this request.
+  // The storage task gets the timestamp snapshot, never a session or command.
+  struct PendingRequest {
+    Session *slot = nullptr;
+    mesh::Packet packet;
+    mesh::PacketOrigin origin;
+    mesh::Identity sender;
+    uint32_t stamp = 0, ticket = 0;
+    uint8_t type = 0, data[MAX_PACKET_PAYLOAD]{};
+    size_t size = 0;
+  } pending;
   uint8_t matches[MastAdmin::SessionSlots]{};
   mesh::Packet *effectPacket = nullptr;
   uint32_t effectTicket = 0;
@@ -187,7 +198,7 @@ struct Management::Core : mesh::Mesh {
   bool login(mesh::Packet *packet, const uint8_t *secret,
              const mesh::Identity &sender, const uint8_t *data, size_t length) {
     if (length < 5 || length > 32) return false;
-    if (!admin.ready()) return true;
+    if (!admin.ready() || pending.slot) return true;
     maintainSessions();
     const uint32_t now = millis();
     const auto *end = static_cast<const uint8_t *>(memchr(data + 4, 0, length - 4));
@@ -215,10 +226,23 @@ struct Management::Core : mesh::Mesh {
       Serial.println("Mast login session capacity exhausted; retry after session expiry");
       return true;
     }
-    if (!admin.rememberTimestamp(sender.pub_key, timestamp)) {
+    pending.ticket = admin.startTimestamp(sender.pub_key, timestamp);
+    if (!pending.ticket) {
       Serial.println("Mast login replay/storage admission rejected; inspect auth status");
       return true;
     }
+    pending.slot = slot;
+    pending.packet = *packet;
+    pending.origin = packetOrigin();
+    pending.sender = sender;
+    pending.stamp = timestamp;
+    pending.type = PAYLOAD_TYPE_ANON_REQ;
+    memcpy(pending.data, secret, 32);
+    return true;
+  }
+  void finishLogin(mesh::Packet *packet, Session *slot, const mesh::Identity &sender,
+                   const uint8_t *secret, uint32_t timestamp) {
+    const uint32_t now = millis();
     const PeerRoute known = slot->used && slot->id.matches(sender) ? slot->route : PeerRoute{};
     *slot = {};
     slot->id = sender; slot->used = true; slot->at = now;
@@ -242,7 +266,6 @@ struct Management::Core : mesh::Mesh {
         routing.flood(*this, reply, slot->route.scoped, packet->getPathHashSize());
       else sendTo(*slot, reply);
     } else Serial.println("Mast login response allocation failed");
-    return true;
   }
   int searchPeersByHash(const uint8_t *hash) override {
     if (!admin.ready()) return 0;
@@ -263,20 +286,53 @@ struct Management::Core : mesh::Mesh {
     const uint32_t saved = admin.lastTimestamp(session.id.pub_key);
     return session.reserved && saved == session.reserved ? session.consumed : saved;
   }
-  bool admit(Session &session, uint32_t stamp, bool reserve = false) {
-    if (!admin.ready() || stamp <= replayFloor(session)) return false;
-    if (reserve) {
-      if (stamp > UINT32_MAX - 512 || !admin.rememberTimestamp(session.id.pub_key, stamp + 512))
+  bool admit(Session &session, mesh::Packet *packet, const uint8_t *data, size_t size,
+             bool reserve, bool committed) {
+    const uint32_t stamp = queued_tx::get32(data);
+    if (!admin.ready() || (reserve && stamp > UINT32_MAX - 512)) return false;
+    const uint32_t limit = reserve ? stamp + 512 : stamp;
+    if (committed) {
+      if (admin.lastTimestamp(session.id.pub_key) != limit) return false;
+      session.reserved = reserve ? limit : 0;
+    } else {
+      if (stamp <= replayFloor(session)) return false;
+      if (reserve || stamp > session.reserved || admin.lastTimestamp(session.id.pub_key) != session.reserved) {
+        if (pending.slot || size > sizeof(pending.data)) return false;
+        pending.ticket = admin.startTimestamp(session.id.pub_key, limit);
+        if (!pending.ticket) {
+          Serial.println("Mast RF replay save unavailable or timestamp rejected");
+          return false;
+        }
+        pending.slot = &session;
+        pending.packet = *packet;
+        pending.origin = packetOrigin();
+        pending.sender = session.id;
+        pending.type = packet->getPayloadType();
+        pending.size = size;
+        memcpy(pending.data, data, size);
         return false;
-      session.reserved = stamp + 512;
-    } else if (stamp > session.reserved || admin.lastTimestamp(session.id.pub_key) != session.reserved) {
-      if (!admin.rememberTimestamp(session.id.pub_key, stamp)) return false;
-      session.reserved = 0;
+      }
     }
     session.consumed = stamp;
     return true;
   }
-  void nativeRequest(mesh::Packet *packet, Session &session, const uint8_t *data, size_t size) {
+  void finishRequest() {
+    bool ok = false;
+    if (!pending.slot || !admin.pollTimestamp(pending.ticket, ok)) return;
+    mesh::PacketOriginScope origin(packetOrigin(), pending.origin);
+    Session &session = *pending.slot;
+    if (ok && pending.type == PAYLOAD_TYPE_ANON_REQ) {
+      finishLogin(&pending.packet, &session, pending.sender, pending.data, pending.stamp);
+    } else if (ok && session.used && session.id.matches(pending.sender) &&
+               uint32_t(millis() - session.at) < 900000) {
+      dispatchPeer(&pending.packet, pending.type, session, pending.data, pending.size, true);
+    }
+    auto *bytes = reinterpret_cast<volatile uint8_t *>(pending.data);
+    for (size_t i = 0; i < sizeof(pending.data); ++i) bytes[i] = 0;
+    pending.slot = nullptr;
+  }
+  void nativeRequest(mesh::Packet *packet, Session &session, const uint8_t *data, size_t size,
+                     bool committed) {
     if (size >= 5 && data[4] == MastAdmin::Window::PackedPart) {
       // Out-of-order parts populate session RAM. Only the tagged bulk
       // command consumes a timestamp and advances the upload.
@@ -288,9 +344,7 @@ struct Management::Core : mesh::Mesh {
       Serial.println("Management native request unsupported; use status, telemetry or owner information"); return;
     }
     const uint32_t timestamp = queued_tx::get32(data);
-    if (!admit(session, timestamp)) {
-      Serial.println("Mast native request replay/storage admission rejected"); return;
-    }
+    if (!admit(session, packet, data, size, false, committed)) return;
     session.at = millis();
     session.route.scoped = routing.scope(packet);
     uint8_t body[MAX_PACKET_PAYLOAD - 4]{};
@@ -372,11 +426,15 @@ struct Management::Core : mesh::Mesh {
         for (size_t i = 0; i < size; ++i) secret[i] = 0;
       }
     } clear{data, size};
+    auto &session = sessions[matches[index]];
+    if (pending.slot != &session) dispatchPeer(packet, type, session, data, size, false);
+  }
+  void dispatchPeer(mesh::Packet *packet, uint8_t type, Session &session,
+                    const uint8_t *data, size_t size, bool committed) {
     if (type == PAYLOAD_TYPE_REQ) {
-      nativeRequest(packet, sessions[matches[index]], data, size); return;
+      nativeRequest(packet, session, data, size, committed); return;
     }
     if (type != PAYLOAD_TYPE_TXT_MSG || size < 6 || (data[4] >> 2) > 1) return;
-    auto &session = sessions[matches[index]];
     if (session.reply.block) return;
     const auto *end = static_cast<const uint8_t *>(memchr(data + 5, 0, size - 5));
     const size_t length = end ? size_t(end - data - 5) : size - 5;
@@ -398,9 +456,9 @@ struct Management::Core : mesh::Mesh {
       for (size_t i = 0; prefix && i < tagSize; ++i)
         if (nibble(command[i]) < 0) prefix = 0;
       const bool reserve = !strcmp(command + prefix, "bulk reserve");
-      if (!admit(session, timestamp, reserve)) {
+      if (!admit(session, packet, data, size, reserve, committed)) {
         memset(command, 0, sizeof(command));
-        Serial.println("Mast CLI replay/storage admission rejected"); return;
+        return;
       }
       if (reserve)
         strcpy(result.text, "Reserved 512");
@@ -757,12 +815,16 @@ void Management::loop() {
         rtc_.synchronize(static_cast<uint32_t>(epoch), gps ? ClockSource::Gps : ClockSource::Network);
     }
     rtc_.tick();
+    // Leave subsequent management packets in the role's receive ring while
+    // the single replay writer is busy. Other roles keep dispatching.
+    if (!core_->admin.savingTimestamp())
 #endif
-    core_->loop();
+      core_->loop();
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
     serviceMastWeb(core_->admin);
     core_->admin.loop();
     core_->maintainSessions();
+    core_->finishRequest();
 #endif
   }
 }

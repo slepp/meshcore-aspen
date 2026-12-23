@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "MastAdmin.h"
+#include "DeploymentFile.h"
 #if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
 #include "CloudRoomPreferences.h"
 #endif
@@ -1029,12 +1030,9 @@ bool MastAdmin::saveReplay(const Replay &replay, const ExtraReplay &extra) {
     return complete && !memcmp(digest, reference.digest, sizeof(digest));
   };
   if (present && !legacy && !verifyFile(previous)) return false;
-  auto file = SPIFFS.open(ReplayFiles[next.slot], "w");
-  if (!file) return false;
-  const bool complete = file.write(reinterpret_cast<const uint8_t *>(&snapshot), sizeof(snapshot)) == sizeof(snapshot);
-  file.flush();
-  file.close();
-  if (!complete || !verifyFile(next) || memcmp(&snapshot, &check, sizeof(snapshot))) return false;
+  if (!writeDeploymentBlock(ReplayFiles[next.slot], 0,
+                            reinterpret_cast<const uint8_t *>(&snapshot), sizeof(snapshot)) ||
+      !verifyFile(next) || memcmp(&snapshot, &check, sizeof(snapshot))) return false;
   if (!mastRecord("replay", &next, sizeof(next), true, present)) return false;
   ReplayReference actual;
   if (!replayReference(actual, present, legacy) || !present || legacy ||
@@ -1113,25 +1111,17 @@ uint32_t MastAdmin::lastTimestamp(const uint8_t key[32]) const {
     if (!memcmp(peer.key, key, 32) && peer.timestamp > timestamp) timestamp = peer.timestamp;
   return timestamp;
 }
-bool MastAdmin::rememberTimestamp(const uint8_t key[32], uint32_t timestamp) {
-  if (!ready_ || !timestamp || timestamp <= lastTimestamp(key)) return false;
+bool MastAdmin::prepareTimestamp(TimestampWrite &update, const uint8_t key[32], uint32_t timestamp) {
+  if (!ready_ || timestampWriter_.busy() || !timestamp || timestamp <= lastTimestamp(key)) return false;
   if (compiledTrusted(key)) {
-    OwnerReplay next, actual;
-    memcpy(next.peer.key, key, 32);
-    next.peer.timestamp = timestamp;
-    bool present;
-    if (!mastRecord("owner-replay", &next, sizeof(next), true, present) ||
-        !mastRecord("owner-replay", &actual, sizeof(actual), false, present) ||
-        !present || memcmp(&next, &actual, sizeof(next))) {
-      ready_ = false;
-      strcpy(outcome_, "Error: owner replay commit/readback unknown; restart before native administration");
-      Serial.println(outcome_); return false;
-    }
-    ownerReplay_ = next;
+    memcpy(update.owner.peer.key, key, 32);
+    update.owner.peer.timestamp = timestamp;
     return true;
   }
-  Replay next = replay_;
-  ExtraReplay extra = extraReplay_;
+  auto &next = update.replay;
+  auto &extra = update.extra;
+  next = replay_;
+  extra = extraReplay_;
   Replay::Peer *slot = nullptr;
   for (auto &peer : next.peers)
     if (!memcmp(peer.key, key, 32)) { slot = &peer; break; }
@@ -1147,16 +1137,45 @@ bool MastAdmin::rememberTimestamp(const uint8_t key[32], uint32_t timestamp) {
   slot->timestamp = timestamp;
   mesh::Utils::sha256(extra.digest, sizeof(extra.digest), reinterpret_cast<const uint8_t *>(&extra),
                       offsetof(ExtraReplay, digest));
-  if (!saveReplay(next, extra)) {
-    ready_ = false;
-    strcpy(outcome_, "Error: replay commit/readback unknown; restart before native administration");
-    Serial.println(outcome_); return false;
-  }
-  replay_ = next;
-  extraReplay_ = extra;
   return true;
 }
-bool MastAdmin::validExtraReplay(const ExtraReplay &replay) const {
+bool MastAdmin::TimestampWrite::write() {
+  if (!owner.peer.timestamp) return saveReplay(replay, extra);
+  OwnerReplay actual;
+  bool present;
+  return mastRecord("owner-replay", &owner, sizeof(owner), true, present) &&
+         mastRecord("owner-replay", &actual, sizeof(actual), false, present) &&
+         present && !memcmp(&owner, &actual, sizeof(owner));
+}
+void MastAdmin::finishTimestamp(bool wait) {
+  timestampWriter_.finish(wait, [&](const TimestampWrite &update, bool ok) {
+    if (!ok) {
+      ready_ = false;
+      strcpy(outcome_, update.owner.peer.timestamp ?
+          "Error: owner replay commit/readback unknown; restart before native administration" :
+          "Error: replay commit/readback unknown; restart before native administration");
+      Serial.println(outcome_);
+    } else if (update.owner.peer.timestamp) ownerReplay_ = update.owner;
+    else { replay_ = update.replay; extraReplay_ = update.extra; }
+  });
+}
+uint32_t MastAdmin::startTimestamp(const uint8_t key[32], uint32_t timestamp) {
+  TimestampWrite update{};
+  if (!prepareTimestamp(update, key, timestamp)) return 0;
+  auto *copy = allocateRoleStorage<TimestampWrite>("RF replay", update);
+  if (!timestampWriter_.start(copy)) return 0;
+  if (!++timestampTicket_) ++timestampTicket_;
+  return timestampTicket_;
+}
+bool MastAdmin::pollTimestamp(uint32_t ticket, bool &accepted) {
+  accepted = false;
+  if (!ticket || ticket != timestampTicket_) return true;
+  finishTimestamp(false);
+  if (savingTimestamp()) return false;
+  accepted = ready_;
+  return true;
+}
+bool MastAdmin::validExtraReplay(const ExtraReplay &replay) {
   uint8_t digest[32];
   mesh::Utils::sha256(digest, sizeof(digest), reinterpret_cast<const uint8_t *>(&replay),
                       offsetof(ExtraReplay, digest));
@@ -1281,6 +1300,8 @@ bool MastAdmin::reserve(Effect effect, Reply &reply) {
 MastAdmin *MastAdmin::service() { return activeAdmin; }
 void MastAdmin::stop() {
   if (activeAdmin == this) activeAdmin = nullptr;
+  finishTimestamp(true);
+  timestampTicket_ = 0;
   source_.stop();
 }
 void MastAdmin::passwordCommand(const char *argument, Reply &reply, Transport transport) {
@@ -2261,6 +2282,9 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
                unsigned(slot), key, static_cast<unsigned long>(peer.timestamp), trusted(peer.key));
     }
   } else if (!strncmp(command, "auth forget ", 12)) {
+    if (timestampWriter_.busy()) {
+      strcpy(reply.text, "Error: RF replay save in progress; retry auth forget"); return;
+    }
     uint8_t key[32];
     if (!hex(command + 12, key, 32) || compiledTrusted(key)) {
       strcpy(reply.text, "Error: specify a non-compiled principal full key"); return;
@@ -2557,6 +2581,8 @@ void MastAdmin::serviceScheduledRestart() {
 #endif
 }
 void MastAdmin::loop() {
+  // A cancelled bot job or disconnected radio must not hold the writer.
+  finishTimestamp(false);
 #if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
   cloudRoomUploadStaged(); // Reclaim an abandoned private settings upload.
 #endif

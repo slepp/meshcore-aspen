@@ -457,10 +457,10 @@ bool MastSource::offlineLuaPublicationCurrent() const {
 }
 void MastSource::stop() {
 #ifdef ARDUINO_ARCH_ESP32
-  while (writing_ && !written_.load()) vTaskDelay(1);
+  while (storage_ != Storage::Idle && !storageDone_.load()) vTaskDelay(1);
 #endif
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
-  writing_ = false;
+  storage_ = Storage::Idle;
 #endif
   buffer_.clear();
   if (packageFetch.pending && !packageFetch.cancelling) {
@@ -656,11 +656,49 @@ void MastSource::finishBlock(WriteResult result, char *reply, size_t capacity) {
   snprintf(reply, capacity, "%s", error);
 }
 
+bool MastSource::checkCandidate(char *error, size_t capacity) const {
+  MastPackageMetadata active, candidate;
+  return metadata(deployed_.active, active, error, capacity) &&
+         inspectMetadataFile(slotPath(candidate_), upload_.size, candidate, error, capacity) &&
+         compatible(active, candidate, false, error, capacity);
+}
+
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+// A block write and preflight use the same single storage slot. Dispatch
+// freezes the selection and upload until it consumes the worker's result.
+void MastSource::runStorage() {
+  if (storage_ == Storage::Block) writtenResult_ = writeBlock();
+  else {
+    metadataError_[0] = 0;
+    compatible_ = checkCandidate(metadataError_, sizeof(metadataError_));
+  }
+  storageDone_.store(true);
+}
+bool MastSource::startStorage(Storage operation) {
+  if (storage_ != Storage::Idle) return false;
+  storageDone_ = false;
+  storage_ = operation;
+#ifdef ARDUINO_ARCH_ESP32
+  auto task = [](void *arg) {
+    static_cast<MastSource *>(arg)->runStorage();
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreatePinnedToCore(task, "source-io", 6144, this, 1, nullptr, 0) != pdPASS) {
+    storage_ = Storage::Idle;
+    return false;
+  }
+#else
+  runStorage();
+#endif
+  return true;
+}
+#endif
+
 bool MastSource::pollBlock(uint32_t token, char *reply, size_t capacity) {
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
   if ((token & 1) && wasmSource_) return wasmSource_->pollBlock(token, reply, capacity);
   if ((token >> 1) == sequence_ && (token & 1) == wasmRuntime_) {
-    if (writing_) return false;
+    if (storage_ == Storage::Block) return false;
     snprintf(reply, capacity, "%s", receipt_);
     return true;
   }
@@ -671,7 +709,7 @@ bool MastSource::pollBlock(uint32_t token, char *reply, size_t capacity) {
 
 void MastSource::execute(const char *input, char *reply, size_t capacity, Block *block) {
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
-  if (writing_) {
+  if (storage_ == Storage::Block) {
     if (strcmp(input, "status") && strcmp(input, "hash")) {
       snprintf(reply, capacity, "Error: source block write pending"); return;
     }
@@ -713,7 +751,7 @@ void MastSource::execute(const char *input, char *reply, size_t capacity, Block 
   const bool packageCancel = !strcmp(input, "cancel") && packageFetch.pending &&
       packageFetch.wasm == wasmRuntime_;
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
-  if (!readOnly && wasmSource_ && wasmSource_->writing_) {
+  if (!readOnly && wasmSource_ && wasmSource_->storage_ == Storage::Block) {
     respond("Error: Wasm source block write pending"); return;
   }
 #endif
@@ -1101,22 +1139,9 @@ void MastSource::execute(const char *input, char *reply, size_t capacity, Block 
         if (block) {
           // Lend the immutable block and journal to one writer. Dispatch
           // publishes its result even if the client has disconnected.
-          written_ = false;
-#ifdef ARDUINO_ARCH_ESP32
-          auto task = [](void *arg) {
-            auto *target = static_cast<MastSource *>(arg);
-            target->writtenResult_ = target->writeBlock();
-            target->written_.store(true);
-            vTaskDelete(nullptr);
-          };
-          if (xTaskCreatePinnedToCore(task, "source-write", 6144, this, 1, nullptr, 0) != pdPASS) {
+          if (!startStorage(Storage::Block)) {
             respond("Error: source writer unavailable; retry the block"); return;
           }
-#else
-          writtenResult_ = writeBlock();
-          written_ = true;
-#endif
-          writing_ = true;
           sequence_ = (sequence_ % 0x7fffffff) + 1;
           block->pending = (sequence_ << 1) | wasmRuntime_;
           return;
@@ -1229,10 +1254,10 @@ void MastSource::loop() {
 }
 void MastSource::serviceLoop() {
 #if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
-  if (writing_) {
-    if (!written_.load()) return;
+  if (storage_ == Storage::Block) {
+    if (!storageDone_.load()) return;
     finishBlock(writtenResult_, receipt_, sizeof(receipt_));
-    writing_ = false;
+    storage_ = Storage::Idle;
   }
 #endif
   buffer_.expire(millis());
@@ -1336,11 +1361,19 @@ void MastSource::serviceLoop() {
     if (validator().busy() && int32_t(millis() - admissionDeadline_) < 0) return;
 #endif
     if (candidate_ < Bundled && candidate_ != deployed_.previous) {
-      MastPackageMetadata active, candidate;
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+      if (storage_ == Storage::Idle && !startStorage(Storage::Metadata)) {
+        fail("source metadata worker unavailable");
+        return;
+      }
+      if (!storageDone_.load()) return;
+      storage_ = Storage::Idle;
+      const char *error = metadataError_;
+      if (!compatible_) {
+#else
       char error[96]{};
-      if (!metadata(deployed_.active, active, error, sizeof(error)) ||
-          !inspectMetadataFile(slotPath(candidate_), upload_.size, candidate, error, sizeof(error)) ||
-          !compatible(active, candidate, false, error, sizeof(error))) {
+      if (!checkCandidate(error, sizeof(error))) {
+#endif
         fail(error[0] ? error : "package metadata compatibility failed");
         return;
       }

@@ -283,7 +283,7 @@ packet archive or an automatic MeshMapper upload.
 | Beta/HTTPS selected source and previous rollback source | Revalidated from the durable source journal; a bad selection needs explicit recovery |
 | KV, named timers and personal reminder records | Saved in files with NVS records selecting the current version; each belongs to its bot, scope and caller identity |
 | Lua globals, module cache, coroutines, sleeps and receive waits | Lost; restart or source replacement creates a fresh source generation |
-| Bot contacts and learned direct routes | Up to 16 entries are checkpointed after five minutes of changes; saved observations expire after seven days and restoration waits for trusted UTC |
+| Bot contacts and learned direct routes | Up to 16 entries. Changes save after five minutes. Repeated local adverts with the same payload can wait up to an hour. Saved observations expire after seven days and restoration waits for trusted UTC |
 | Companion TCP sessions and RAM replay cursors | Clients reconnect; recent messages can replay, including duplicates |
 
 Source rollback changes code, **not data, identities, grants or consumed timer

@@ -7,6 +7,7 @@
 #include "LocalRadio.h"
 #include "RoleProfile.h"
 #include "MastSource.h"
+#include "CheckpointTask.h"
 
 namespace onchip {
 class Management;
@@ -51,7 +52,10 @@ public:
   bool compiledTrusted(const uint8_t key[32]) const;
   bool ready() const { return ready_; }
   bool cancelled(uint32_t ticket) const { return ticket && ticket == cancelledTicket_; }
-  bool rememberTimestamp(const uint8_t key[32], uint32_t timestamp);
+  // RF requests wait for durable admission before creating a session or executing.
+  uint32_t startTimestamp(const uint8_t key[32], uint32_t timestamp);
+  bool pollTimestamp(uint32_t ticket, bool &accepted);
+  bool savingTimestamp() const { return timestampWriter_.busy(); }
   uint32_t lastTimestamp(const uint8_t key[32]) const;
   static bool passwordMatches(const char *password);
   const char *outcome() const { return outcome_; }
@@ -75,6 +79,16 @@ private:
     uint8_t digest[32]{};
   } extraReplay_;
   struct OwnerReplay { uint32_t version = 1; Replay::Peer peer; } ownerReplay_;
+  struct TimestampWrite {
+    Replay replay;
+    ExtraReplay extra;
+    OwnerReplay owner;
+    bool write();
+  };
+  CheckpointTask<TimestampWrite> timestampWriter_;
+  bool prepareTimestamp(TimestampWrite &next, const uint8_t key[32], uint32_t timestamp);
+  uint32_t timestampTicket_ = 0;
+  void finishTimestamp(bool wait);
   struct ACL {
     uint32_t version = 1;
     struct Entry { uint8_t key[32]{}, permissions = 0; } entries[ACLSlots];
@@ -119,9 +133,9 @@ private:
   static bool validACL(const ACL &acl);
   static bool configurationRecord(const char *key, void *data, size_t size, bool write, bool &present);
   friend bool mastRecord(const char *key, void *data, size_t size, bool write, bool &present);
-  bool validExtraReplay(const ExtraReplay &replay) const;
+  static bool validExtraReplay(const ExtraReplay &replay);
   bool loadReplay();
-  bool saveReplay(const Replay &replay, const ExtraReplay &extra);
+  static bool saveReplay(const Replay &replay, const ExtraReplay &extra);
 #if defined(MESHCORE_MAST_WEB_TEST)
   friend struct MastReplayStorageTest;
 #endif

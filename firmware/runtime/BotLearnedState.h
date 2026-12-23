@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "DeploymentFile.h"
+#include "ContactRefresh.h"
 #if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
 #include "CheckpointTask.h"
 #endif
@@ -12,7 +13,7 @@ namespace onchip {
 // Dispatcher-owned cache. Operator policies and flood cooldowns have separate authorities.
 class BotLearnedState {
 public:
-  static constexpr uint32_t CheckpointMs = 300000, ContactSeconds = 7 * 86400,
+  static constexpr uint32_t CheckpointMs = ContactRefresh::NormalMs, ContactSeconds = 7 * 86400,
                             RouteSeconds = ContactSeconds, FreshRouteSeconds = 600;
   struct Entry {
     uint8_t key[32]{}, advert[255]{}, advertSize = 0;
@@ -33,7 +34,7 @@ private:
   unsigned slot_ = 1;
   uint32_t sequence_ = 0;
   uint8_t owner_[32]{};
-  bool attempted_ = false;
+  bool attempted_ = false, refreshOnly_ = false;
   static const char *path(unsigned slot) {
     return slot ? "/command-bot/learned-1" : "/command-bot/learned-0";
   }
@@ -99,13 +100,20 @@ public:
     sequence_ = data.sequence; memcpy(data.owner, owner_, 32);
     failed = false;
   }
-  void changed(uint32_t now) {
-    if (!dirty) { dirty = true; changedAt = now; }
+  void changed(uint32_t now, bool refresh = false) {
+    if (!dirty) {
+      dirty = true; changedAt = now; refreshOnly_ = refresh;
+    } else if (refreshOnly_ && !refresh && now - changedAt < ContactRefresh::RefreshMs - CheckpointMs) {
+      changedAt = now; refreshOnly_ = false;
+    }
+  }
+  uint32_t interval() const {
+    return refreshOnly_ && dirty && !attempted_ ? ContactRefresh::RefreshMs : CheckpointMs;
   }
   uint32_t wait(uint32_t now, bool deploying = false) const {
     if (!dirty) return UINT32_MAX;
     const uint32_t elapsed = now - (attempted_ ? attemptedAt : changedAt);
-    const uint32_t due = CheckpointMs + (deploying ? 30000 : 0);
+    const uint32_t due = interval() + (deploying ? 30000 : 0);
     return elapsed >= due ? 0 : due - elapsed;
   }
   void finish(bool wait) {

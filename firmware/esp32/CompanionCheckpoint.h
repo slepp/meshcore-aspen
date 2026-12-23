@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "CheckpointTask.h"
+#include "ContactRefresh.h"
 #include "Clock.h"
 #include "CompanionPersistence.h"
 #include "ScopedFS.h"
@@ -36,7 +37,7 @@ public:
   void finish(Adverts &pending, unsigned long &deadline, bool wait) {
     writer_.finish(wait, [&](const Snapshot &snapshot, bool ok) {
       if (ok) pending.acknowledge(snapshot.adverts);
-      else if (!deadline) deadline = millis() + 300000;
+      else if (!deadline) deadline = millis() + ContactRefresh::NormalMs;
     });
   }
 
@@ -44,7 +45,7 @@ public:
             bool (*filter)(const ContactInfo &)) {
     finish(pending, deadline, false);
     if (!deadline || int32_t(millis() - deadline) < 0 || writer_.busy()) return;
-    deadline = millis() + 300000;
+    deadline = millis() + ContactRefresh::NormalMs;
     auto *copy = allocateRoleStorage<Snapshot>("companion contact snapshot");
     if (!copy) return;
     copy->adverts = pending;

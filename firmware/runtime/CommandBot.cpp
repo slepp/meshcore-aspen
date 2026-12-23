@@ -219,6 +219,9 @@ struct CommandBot::Core : mesh::Mesh {
     PeerRoute route;
   } contacts[16];
   BotLearnedState learned;
+#if !defined(NRF52_PLATFORM)
+  ContactRefresh localAdverts;
+#endif
   bool learnedPending = false;
   uint32_t liveFrequency = 0, liveBandwidth = 0;
   uint8_t liveSf = 0, liveCr = 0;
@@ -301,6 +304,9 @@ struct CommandBot::Core : mesh::Mesh {
     bool used = false, collecting = false, deferred = false, cancelled = false, suppressReply = false;
     uint32_t job = 0, collectionStart = 0;
     uint32_t notBefore = 0, adminTicket = 0;
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+    uint32_t replayTicket = 0;
+#endif
     uint8_t dmTarget[32]{};
     BotEvent event{};
     uint8_t secret[32]{};
@@ -608,9 +614,9 @@ struct CommandBot::Core : mesh::Mesh {
     uint32_t earliest = 0, latest = 0;
     return trustedNetworkTime(earliest, latest) ? earliest : 0;
   }
-  void heardContact(Contact &contact) {
+  void heardContact(Contact &contact, bool refresh = false) {
     contact.heard = millis(); contact.heardUtc = learnedUtc();
-    learned.changed(millis());
+    learned.changed(millis(), refresh);
   }
   void learnedPath(Contact &contact) {
     contact.learnedRoute = true;
@@ -761,9 +767,13 @@ struct CommandBot::Core : mesh::Mesh {
     // Any node can advertise a new identity, so a full table counts without taking the fault slot.
     if (!slot) { ++stats.rejected; return; }
     if (!slot->used || !slot->id.matches(id)) *slot = {};
+    bool refresh = false;
+#if !defined(NRF52_PLATFORM)
+    refresh = localAdverts.observe(*packet, slot->used);
+#endif
     slot->used = true;
     slot->observed = true;
-    slot->id = id; slot->advert = timestamp; heardContact(*slot);
+    slot->id = id; slot->advert = timestamp; heardContact(*slot, refresh);
     slot->acceptedUtc = learnedUtc();
     slot->signedSize = packet->writeTo(slot->signedAdvert);
     snprintf(slot->name, sizeof(slot->name), "%.32s", advert.getName());
@@ -2236,6 +2246,7 @@ struct CommandBot::Core : mesh::Mesh {
           finishRadio(job, "Use bot help; credentials and bulk source/data require native management CLI/web"); continue;
         }
         auto *admin = MastAdmin::service();
+#ifdef NRF52_PLATFORM
         if (!admin->rememberTimestamp(job.event.sender, job.event.timestamp)) {
           finishRadio(job, "Owner command replay/old timestamp or durable replay storage unavailable"); continue;
         }
@@ -2243,6 +2254,11 @@ struct CommandBot::Core : mesh::Mesh {
         admin->execute(command, reply, job.job);
         strcpy(job.result.value, reply.text); job.adminTicket = reply.ticket;
         finishRadio(job);
+#else
+        job.replayTicket = admin->startTimestamp(job.event.sender, job.event.timestamp);
+        if (!job.replayTicket)
+          finishRadio(job, "Owner command replay/old timestamp or durable replay storage unavailable");
+#endif
 #else
         finishRadio(job, "Native owner administration not enabled in this build");
 #endif
@@ -2460,6 +2476,22 @@ struct CommandBot::Core : mesh::Mesh {
                     (job.io.kind == BotIoRequest::Trace && !job.result.transmitted) ?
                     "Native TX deadline; outcome unknown" :
                     job.io.kind == BotIoRequest::Trace ? "Native TRACE timed out" : "Native packet wait timed out");
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+      } else if (job.io.kind == BotIoRequest::Admin) {
+        auto *admin = MastAdmin::service();
+        bool accepted = false;
+        if (admin && !admin->pollTimestamp(job.replayTicket, accepted)) continue;
+        if (!accepted || !ownerKey(job.event) ||
+            admin->lastTimestamp(job.event.sender) != job.event.timestamp) {
+          finishRadio(job, "Owner command replay/old timestamp or durable replay storage unavailable");
+          continue;
+        }
+        MastAdmin::Reply reply;
+        admin->execute(job.io.value, reply, job.job);
+        strcpy(job.result.value, reply.text);
+        job.adminTicket = reply.ticket;
+        finishRadio(job);
+#endif
       } else if (job.repeaterCommandWaiting) {
         startRepeaterCommand(job);
       } else if (job.findPathWaiting) {
@@ -3360,7 +3392,7 @@ void CommandBot::contactStatus(char *text, size_t capacity) const {
   const size_t used = strlen(text);
   if (used < capacity) snprintf(text + used, capacity - used,
       "; dirty=%u clock-wait=%u checkpoint=%us writes=%u save-error=%u save-ms=%u bad-cache=%u",
-      core_->learned.dirty, core_->learnedPending, BotLearnedState::CheckpointMs / 1000,
+      core_->learned.dirty, core_->learnedPending, core_->learned.interval() / 1000,
       core_->learned.writes, core_->learned.failed, core_->learned.saveMs, core_->learned.rejected);
 }
 

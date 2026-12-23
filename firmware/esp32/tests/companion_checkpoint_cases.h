@@ -57,6 +57,34 @@ static void shared_advert_checks(Peer &peer) {
   assert(burst.request(message, size, signature, start + 1501) == Checks::Submitted);
 }
 
+static void coalesce_local_adverts(Peer &peer) {
+  using Refresh = onchip::ContactRefresh;
+  Refresh refresh;
+  const auto wire = peer.advert();
+  mesh::Packet packet{};
+  assert(packet.readFrom(wire.data(), wire.size()));
+  packet._localReflection = true;
+  assert(!refresh.observe(packet, false));
+  ++packet.payload[32]; // timestamp and signature differ between adverts
+  ++packet.payload[36];
+  assert(refresh.observe(packet, true));
+  ++packet.payload[100];
+  assert(!refresh.observe(packet, true));
+  packet._localReflection = false;
+  assert(!refresh.observe(packet, true));
+  packet._localReflection = true;
+  assert(!refresh.observe(packet, true));
+  assert(!refresh.observe(packet, false)); // contact slot recycled
+  unsigned long deadline = 0;
+  const uint32_t start = UINT32_MAX - 100;
+  Refresh::schedule(deadline, start, true);
+  Refresh::schedule(deadline, start + 200, true);
+  assert(deadline == uint32_t(start + Refresh::RefreshMs));
+  Refresh::schedule(deadline, start + 300, false);
+  Refresh::schedule(deadline, start + 400, true);
+  assert(deadline == uint32_t(start + 300 + Refresh::NormalMs));
+}
+
 static void acknowledge_contact_snapshot() {
   struct Missing {
     int getBlobByKey(const uint8_t *, int, uint8_t *) { return 0; }
@@ -116,6 +144,7 @@ static void companion_checkpoint() {
   beginClocks(RoleProfile(7));
   Peer caller; caller.rtc.setCurrentTime(1791700000);
   shared_advert_checks(caller);
+  coalesce_local_adverts(caller);
   acknowledge_contact_snapshot();
   Bytes lastAdvert;
   std::map<std::string, std::vector<uint8_t>> committed;

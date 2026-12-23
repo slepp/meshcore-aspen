@@ -335,11 +335,16 @@ Aspen shares a signature check across roles that receive the same signed
 advert. Each role keeps its own path and signal data. During bursts the
 node can drop adverts to keep packet space available for other traffic.
 
-The companion and bot save contact changes in the background after five
-minutes. Changes that arrive during a save go into the next one. Run
-`state save` before disconnecting power to include recent changes and check
-`job` for completion. In `bot contacts`, `writes` counts successful bot saves
-and `save-ms` measures the last save, including time while dispatch continued.
+The companion and bot start a five-minute save timer when a new contact,
+route change or remote advert arrives. A repeated local advert with the same
+payload updates the live contact immediately and can wait up to an hour for
+a background save. Other changes can bring that deadline forward. No timer
+runs on a clean contact table. Changes during a save go into the next one.
+
+Run `state save` before disconnecting power to include recent changes and check
+`job` for completion. In `bot contacts`, `writes` counts successful bot saves,
+`checkpoint` gives the current interval and `save-ms` measures the last save,
+including time while dispatch continued.
 
 Recovered contacts have no bot-specific route or RF observation. `!neighbors`
 continues to list received signed adverts, not restored contact knowledge.
@@ -1100,7 +1105,11 @@ occupied, identify an obsolete principal before using `auth forget KEY`.
 Changing permissions or singleton trust alone does not free a replay slot.
 Session capacity rejection does not consume a timestamp; retry after an
 obsolete session expires or use `auth forget` for an obsolete principal.
-A replay commit/readback failure disables native administration until restart.
+Aspen saves each new replay high-water mark in a background task. It checks
+the saved data before replying to a login or executing the command. While a
+save is in progress, the management radio queues incoming packets and the
+other roles continue processing traffic. A replay commit or readback failure
+disables native administration until restart.
 
 Host-native checks for ACL permissions, all five Management/bot callers,
 legacy records, reboot, revocation and storage failures:

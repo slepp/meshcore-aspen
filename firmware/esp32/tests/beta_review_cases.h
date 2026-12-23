@@ -159,8 +159,10 @@ static void replay_capacity_and_cancellation() {
     owner.self_id = compiledOwner;
     assert(!f.send(owner, "", true).empty());
     assert(!f.send(owner, "status", false).empty());
-    assert(f.management.admin().rememberTimestamp(compiledOwner.pub_key, 1800000010));
-    assert(!f.management.admin().rememberTimestamp(compiledOwner.pub_key, 1800000010));
+    const auto ownerTicket = f.management.admin().startTimestamp(compiledOwner.pub_key, 1800000010);
+    bool admitted = false;
+    assert(ownerTicket && f.management.admin().pollTimestamp(ownerTicket, admitted) && admitted);
+    assert(!f.management.admin().startTimestamp(compiledOwner.pub_key, 1800000010));
     const auto forget = "auth forget " + encode(peers[0].self_id.pub_key, 32);
     assert(f.action(forget.c_str()).find("Forgot") == 0);
     assert(f.send(peers[0], "status", false).empty());
