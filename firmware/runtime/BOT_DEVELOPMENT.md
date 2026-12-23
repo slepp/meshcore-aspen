@@ -505,8 +505,9 @@ make -s -C firmware/esp32 bot-local SOURCE=.tmp/hello.bot.lua \
 The last command compiles and initializes the package in the actual embedded
 runtime. Package creation fails if metadata plus Lua source exceeds 32,768
 bytes; installation fails before upload if the package exceeds the device's
-advertised `source-bytes=` (4,096 on compact Pine). No archive, decompressor
-or per-handler VM is introduced.
+advertised `source-bytes=` (4,096 on compact Pine). The limit applies to
+the original file even when the Aspen uploader compresses blocks over LoRa.
+Build and sign the package before transfer.
 
 ## Test-only native replay
 

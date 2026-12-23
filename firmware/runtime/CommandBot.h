@@ -126,7 +126,7 @@ public:
   bool stageSource(const char *source, size_t size, uint32_t publication = 0);
   bool stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication = 0,
                        const char *path = BotStagedSourcePath);
-  bool activateStaged(uint32_t publication = 0);
+  bool activateStaged(uint32_t publication = 0, BotWorker *validated = nullptr);
   bool removeWasm(uint32_t publication = 0);
   uint32_t reserveSourcePublication(const BotWorker *validator, bool wasm,
                                    char *error, size_t capacity, uint32_t publication = 0) {

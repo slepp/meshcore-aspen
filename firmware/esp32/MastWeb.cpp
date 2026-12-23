@@ -57,7 +57,7 @@ void pauseHTTP() {
   vTaskDelay(1);
 #endif
 }
-enum { Idle, Pending, Running, Done, Abandoned };
+enum { Idle, Pending, Running, Writing, Done, Abandoned };
 std::atomic<int> state{Idle};
 std::atomic<uint32_t> acknowledgedTicket{0};
 std::atomic<bool> acknowledgedOK{false};
@@ -417,10 +417,12 @@ void serviceMastWeb(MastAdmin &admin) {
       admin.execute(input, reply, 0, MastAdmin::Transport::AuthenticatedWeb);
     releaseRoleStorage(bulkBody);
     expected = Running;
-    if (!state.compare_exchange_strong(expected, Done)) {
+    if (!state.compare_exchange_strong(expected, reply.block ? Writing : Done)) {
       admin.acknowledged(reply.ticket, false); state = Idle;
     }
-  } else if (state.load() == Abandoned) {
+  } else if (expected == Writing) {
+    if (admin.pollBlock(reply) && !state.compare_exchange_strong(expected, Done)) state = Idle;
+  } else if (expected == Abandoned) {
     releaseRoleStorage(bulkBody);
     admin.acknowledged(reply.ticket, false);
     state = Idle;

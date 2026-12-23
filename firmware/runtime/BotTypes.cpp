@@ -37,8 +37,8 @@ bool splitBotSources(const char *source, size_t size, BotSourcePart *parts,
   while (at < size) {
     if (count == BotSourcePartLimit)
       return fail(error, capacity, "Lua sources exceed the " ONCHIP_BOT_TEXT(ONCHIP_BOT_MODULE_LIMIT) "-source limit");
-    const char *end = static_cast<const char *>(memchr(source + at, '\n', size - at));
-    if (!end || size_t(end - source - at) > 64)
+    const char *end = static_cast<const char *>(memchr(source + at, '\n', std::min(size - at, size_t(65))));
+    if (!end)
       return fail(error, capacity, "Lua source header missing or too long");
     const size_t length = size_t(end - source - at);
     if (length >= 12 && !memcmp(source + at, "--@builtin ", 11)) {

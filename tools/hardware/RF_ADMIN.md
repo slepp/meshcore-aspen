@@ -222,6 +222,13 @@ eight packets before requesting a reply. On repeated routes it listens
 for nearby repeaters before sending the next packet and asks for a receipt
 after up to 64 cells. Only the mast's reply confirms delivery.
 
+On radios with LZ4 support, the client compresses each Lua or Wasm block
+independently when it saves at least 16 bytes. Send the original file.
+The client keeps the original size and SHA-256, including for named Lua
+sets and signed packages. On radios with timestamp reservations, keep
+the adjacent `.clock` file with the seed. A reconnect skips unused
+timestamps so the node can reject old requests after a restart.
+
 If packets go missing, the client sends the requested cells again. A digest
 mismatch repeats that window. Aspen verifies the block before saving progress
 in steps of 3,072 bytes and one final remainder. After `source commit`, the

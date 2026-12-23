@@ -1097,7 +1097,11 @@ static void public_users_and_private_routes() {
     assert(ack.size() > 5 && std::string(ack.begin() + 5, ack.end()).find(expected) == 0);
   };
   const auto api = f.send(owner, "bulk api", false, true, 3);
-  assert(std::string(api.begin() + 5, api.end()).find("Bulk v2 cells=64 bytes=3072 timeout=120 pack=3") == 0);
+  assert(std::string(api.begin() + 5, api.end()).find("Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512") == 0);
+  const auto reservation = f.send(owner, "bulk reserve", false, true, 3);
+  assert(std::string(reservation.begin() + 5, reservation.end()).find("Reserved 512") == 0);
+  const auto ceiling = owner.timestamp + 512;
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling);
   const auto beforeParts = identity_test::commits;
   sendPart(1, ' ');
   sendPart(1, ' ');
@@ -1105,9 +1109,39 @@ static void public_users_and_private_routes() {
   check("MISS " + key + " 0000000000000001");
   sendPart(0, 'x');
   check("RESEND " + key);
+  // A retry with different text cannot use an already consumed timestamp.
+  --owner.timestamp;
+  assert(f.send(owner, "source cancel", false, true, 3).empty());
+  assert(identity_test::commits == beforeParts);
   sendPart(1, ' ');
   timeMs += TransferIdleMs;
   check("MISS " + key + " 0000000000000003");
+  const auto compressed = [&](const Bytes &data, unsigned raw, const std::string &expected) {
+    Bytes part(hash, hash + 8);
+    part.push_back(0);
+    part.push_back(data.size());
+    part.insert(part.end(), data.begin(), data.end());
+    assert(f.send(owner, reinterpret_cast<const char *>(part.data()), false, true, 3,
+                  false, 3, MastAdmin::Window::PackedPart, 0, part.size()).empty());
+    auto header = "bulk lua " + id + " 0 " + std::to_string(data.size()) + " " +
+                  encode(hash, 32) + " lz4=" + std::to_string(raw);
+    const auto ack = f.send(owner, header.c_str(), false, true, 3);
+    assert(ack.size() > 5 && std::string(ack.begin() + 5, ack.end()).find(expected) == 0);
+  };
+  // One literal, a 90-byte overlapping match and five final literals.
+  const Bytes spaces{0x1f, ' ', 1, 0, 71, 0x50, ' ', ' ', ' ', ' ', ' '};
+  compressed(spaces, TransferBytes + 1, "Error: invalid LZ4 source block");
+  compressed(spaces, 95, "RESEND " + key);
+  for (Bytes bad : {Bytes{0xf0, 255}, Bytes{0x10, ' ', 1}, Bytes{0x1f, ' ', 1, 0, 255},
+                    Bytes{0x10, ' ', 0, 0}, Bytes{0x10, ' ', 2, 0}}) {
+    compressed(bad, 96, "RESEND " + key);
+  }
+  auto corrupt = spaces;
+  corrupt.back() = 'x';
+  compressed(corrupt, 96, "RESEND " + key);
+  assert(f.action("source status").find("next=0/2") != std::string::npos);
+  compressed(spaces, 96, "ACK " + id + " next=2");
+  // A lost final receipt can also be recovered with an uncompressed duplicate.
   sendPart(0, ' ', 96);
   check("ACK " + id + " next=2");
   MastAdmin::Window window;
@@ -1128,6 +1162,13 @@ static void public_users_and_private_routes() {
   packed[9] = 49;
   assert(window.part(packed.data(), 59) && window.lengths[62] == 1);
   assert(!f.send(owner, "source cancel", false, true, 3).empty());
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling);
+  timeMs += 1100;
+  // A fresh login cannot reclaim even an unused number from the range.
+  assert(f.send(owner, "mast-pass-12", true, true, 3).empty());
+  owner.timestamp = ceiling;
+  assert(!f.send(owner, "mast-pass-12", true, true, 3).empty());
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling + 1);
   timeMs += 61000;
   const auto advert = publicUser.advert();
   f.mux.received(advert.data(), advert.size(), -90, 5);
@@ -1949,6 +1990,18 @@ static void interrupted_upload() {
       auto damaged = block; damaged.back() = '1';
       assert(execute(damaged.c_str()).response == "RESEND " + id);
       assert(execute(("bulk room " + block.substr(9)).c_str()).response.find("Error:") == 0);
+      // Admission must stay exclusive until the dispatch loop consumes
+      // the writer result. A failed journal cannot advance the cursor.
+      MastAdmin::Reply pending;
+      auto &admin = f.management.admin();
+      identity_test::failCommit = true;
+      admin.bulk(block.c_str() + 5, pending);
+      identity_test::failCommit = false;
+      assert(pending.block && !admin.pollBlock(pending));
+      assert(f.action("source cancel").find("Error: source block write pending") == 0);
+      f.step(3);
+      assert(admin.pollBlock(pending) && strstr(pending.text, "progress commit failed"));
+      assert(f.action("source status").find("next=0/64") != std::string::npos);
       const auto beforeBlock = identity_test::commits;
       assert(execute(block.c_str()).response == "ACK " + id + " next=64");
       assert(identity_test::commits == beforeBlock + 1);

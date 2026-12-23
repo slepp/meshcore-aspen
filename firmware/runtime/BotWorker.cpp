@@ -137,7 +137,7 @@ struct BotWorker::Storage {
 #if ONCHIP_BOT_SEPARATE_DIAGNOSTICS
   BotHelpManifest combinedHelp{};
 #endif
-  uint32_t nextGeneration = 1, candidateGeneration = 0;
+  uint32_t nextGeneration = 1, candidateGeneration = 0, validatedFor = 0;
   uint32_t lastEventEpoch = 1;
   uint8_t botKey[32]{};
   bool hasIdentity = false, diagnosticsReady = false;
@@ -802,6 +802,7 @@ uint32_t BotWorker::reserveSourcePublication(const BotWorker *validator, bool wa
     control_->publicationGeneration = control_->generation.load();
     control_->publication = token;
   }
+  if (validator) validator->storage_->validatedFor = token;
   control_->state = Idle;
   return token;
 }
@@ -844,8 +845,24 @@ bool BotWorker::stageFile(size_t expectedSize, const uint8_t expectedSha256[32],
   control_->state = Pending;
   return true;
 }
-bool BotWorker::activate(uint32_t publication) {
+bool BotWorker::activate(uint32_t publication, BotWorker *validated) {
   if (!storage_ || !claimSourceMutation(publication)) return false;
+  if (validated) {
+    // The idle validator owns a fully initialized VM with no jobs. Only
+    // transfer the exact candidate whose manifest reserved this namespace.
+    auto *from = validated->storage_;
+    if (!publication || validated == this || !from || validated->control_->state != Idle ||
+        from->validatedFor != publication || !from->stagedSize ||
+        storage_->nextGeneration >= UINT32_MAX - 1) {
+      control_->state = Idle;
+      return false;
+    }
+    storage_->candidate.swap(from->candidate);
+    storage_->candidateGeneration = ++storage_->nextGeneration;
+    storage_->candidate.setGeneration(storage_->candidateGeneration);
+    storage_->stagedSize = from->stagedSize;
+    from->stagedSize = from->validatedFor = 0;
+  }
   storage_->result = {};
   storage_->result.operation = Operation::Activate;
   control_->state = Pending;
@@ -1764,7 +1781,7 @@ bool BotWorker::loadStagedFile() {
     if (control_->stopping || uint32_t(millis() - started) >= BotSourceReadBudgetMs)
       return fail("Command source read deadline exceeded");
     const size_t remaining = s.fileSize - offset;
-    const size_t chunk = remaining < 256 ? remaining : 256;
+    const size_t chunk = std::min(remaining, size_t(1024));
     if (file.read(reinterpret_cast<uint8_t *>(s.stagedText() + offset), chunk) != chunk)
       return fail("Command source SPIFFS read incomplete");
     offset += chunk;
@@ -1828,6 +1845,7 @@ void BotWorker::run() {
     auto &r = s.result;
     if (r.operation == Operation::Stage || r.operation == Operation::StageFile) {
       s.candidate.clear();
+      s.validatedFor = 0;
       r.ok = r.operation == Operation::StageFile ? loadStagedFile() : s.stagedSize != 0;
 #if ONCHIP_BOT_SINGLE_SESSION
       if (r.ok) {

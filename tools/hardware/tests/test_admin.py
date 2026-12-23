@@ -904,6 +904,22 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
             with self.assertRaisesRegex(ValueError, "value withheld"):
                 wifi_lab.lan_credentials()
 
+    def test_range_survives_a_lost_reservation_reply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            client = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+            client.clock_file = Path(directory) / "clock"
+            client.timestamp, client.tag, client.tagged, client.path = 0, 8, True, None
+            client.secret = bytes(range(32))
+            client.public, client.target = bytes([21]) * 32, bytes([42]) * 32
+            client.connection = MagicMock()
+            client.connection.sendall.side_effect = TimeoutError
+            with patch("tools.hardware.admin.time.time", return_value=1800000000):
+                for command in ("bulk reserve", "source status"):
+                    with self.assertRaises(TimeoutError):
+                        client.command(command)
+                    self.assertEqual(mast_cli.private_file(client.clock_file, 20), b"1800000512")
+            self.assertEqual(client.timestamp, 1800000001)
+
     def test_native_retry_preserves_timestamp_text_and_changes_attempt(self):
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[3] / ".tmp") as directory:
             client = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
@@ -1217,6 +1233,38 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         # Direct bursts fit eight modem frames. No extra forwarder waits.
         mast_cli.transfer(Radio(b"\x80"), "source", identifier, data, 0)
         self.assertEqual(headers, [(0, 1152), (24, 1152), (48, 768), (64, 4)])
+
+    def test_lz4_uses_wire_bitmap_and_original_source_offsets(self):
+        self.assertEqual(mast_cli.lz4_block(b" " * 96), b"\x1f \x01\x00\x47\x50     ")
+        raw = bytes(range(200)) * 15 + bytes(range(72))
+        digest = hashlib.sha256(raw).hexdigest()
+        wire = mast_cli.lz4_block(raw)
+        parts, headers = [], []
+
+        class Radio(mast_cli.NativeClient):
+            def __init__(self):
+                self.path = b"\x80"
+
+            def exchange(self, text, *, part=False):
+                if text == "bulk api":
+                    return mast_cli.PACKED_API + " lz4=1 reserve=512"
+                if text == "bulk reserve":
+                    return "Reserved 512"
+                if part:
+                    parts.append(text)
+                    return
+                headers.append(text)
+                if len(headers) == 1:
+                    return f"MISS {digest[:16]} 0000000000000002"
+                return f"ACK {digest[:16]} next={64 if len(headers) == 2 else 65}"
+
+        mast_cli.transfer(Radio(), "source", digest[:16], raw + b"tail", 0)
+        block = f"bulk lua {digest[:16]} 0 {len(wire)} {digest} lz4=3072"
+        self.assertEqual(headers, [block, block,
+                         f"bulk lua {digest[:16]} 64 4 {hashlib.sha256(b'tail').hexdigest()}"])
+        self.assertEqual(b"".join(p[10:] for p in parts[:-2]), wire)
+        self.assertEqual(parts[-2], bytes.fromhex(digest[:16]) + b"\x01\x30" + wire[48:96])
+        self.assertEqual(parts[-1][10:], b"tail")
 
     def test_relay_pacing_waits_for_second_copy_and_tolerates_a_missing_forward(self):
         route = mast_cli.relay_path("123456,45c0db")

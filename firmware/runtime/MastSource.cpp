@@ -262,18 +262,15 @@ bool inspectMetadataFile(const char *path, size_t expectedSize, MastPackageMetad
     return false;
   }
   char line[256]{};
-  size_t length = 0;
-  while (length < sizeof(line) - 1 && length < expectedSize) {
-    const int value = file.read();
-    if (value < 0) {
-      file.close();
-      snprintf(error, capacity, "source metadata read incomplete");
-      return false;
-    }
-    if (value == '\n') break;
-    line[length++] = char(value);
+  const size_t count = std::min(expectedSize, sizeof(line) - 1);
+  if (file.read(reinterpret_cast<uint8_t *>(line), count) != count) {
+    snprintf(error, capacity, "source metadata read incomplete");
+    return false;
   }
   file.close();
+  auto *newline = static_cast<char *>(memchr(line, '\n', count));
+  const size_t length = newline ? size_t(newline - line) : count;
+  line[length] = 0;
   if (length == sizeof(line) - 1 && length < expectedSize &&
       !strncmp(line, "--@meshcore-bot", 15)) {
     snprintf(error, capacity, "package metadata header exceeds 255 bytes");
@@ -432,20 +429,24 @@ void MastSource::publishReadiness() {
   commandBotService().setSourceDeploymentState(luaReady, sealed_ || startupPending_,
                                                wasmReady, wasmBlocked, fault);
 }
-bool MastSource::save(const Deployment &deployment, const Upload &upload) {
+MastSource::WriteResult MastSource::writeJournal(const Deployment &deployment, const Upload &upload) const {
   Journal next{deployment, upload}, actual;
   bool present;
   const bool saved = mastRecord(journalKey(), &next, sizeof(next), true, present);
   const bool readable = mastRecord(journalKey(), &actual, sizeof(actual), false, present);
-  if (saved && readable && present && !memcmp(&next, &actual, sizeof(next))) return true;
+  if (saved && readable && present && !memcmp(&next, &actual, sizeof(next))) return WriteResult::Complete;
   // A failed NVS commit may already have changed the selected slot. Do not
   // reuse either generation until the operator reconciles the journal.
   if (!readable || (present && memcmp(&actual.deployment, &deployed_, sizeof(deployed_))) ||
-      (!present && deployed_.generation)) {
+      (!present && deployed_.generation)) return WriteResult::Uncertain;
+  return WriteResult::JournalError;
+}
+bool MastSource::acceptJournal(WriteResult result) {
+  if (result == WriteResult::Uncertain) {
     sealed_ = true;
     strcpy(outcome_, "Error: source journal readback uncertain; use source retry before uploading");
   }
-  return false;
+  return result == WriteResult::Complete;
 }
 bool MastSource::offlineLuaPublicationCurrent() const {
   // A disabled bot has no live namespace. Only an empty Wasm journal permits
@@ -455,6 +456,12 @@ bool MastSource::offlineLuaPublicationCurrent() const {
        wasmSource_->phase_ == Phase::Idle && !wasmSource_->livePending_ && !wasmSource_->publication_));
 }
 void MastSource::stop() {
+#ifdef ARDUINO_ARCH_ESP32
+  while (writing_ && !written_.load()) vTaskDelay(1);
+#endif
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  writing_ = false;
+#endif
   buffer_.clear();
   if (packageFetch.pending && !packageFetch.cancelling) {
     commandBotService().cancelPackageFetch();
@@ -624,8 +631,56 @@ bool MastSource::acceptPackageFetch(const BotHttpsFetchResult &result) {
   return false;
 #endif
 }
-void MastSource::execute(const char *input, char *reply, size_t capacity) {
+MastSource::WriteResult MastSource::writeBlock() const {
+  const auto path = uploadPath();
+  if (!writeDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used))
+    return WriteResult::FileError;
+  if (!verifyDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used))
+    return WriteResult::ReadError;
+  auto next = upload_;
+  next.received += buffer_.used;
+  return writeJournal(deployed_, next);
+}
+
+void MastSource::finishBlock(WriteResult result, char *reply, size_t capacity) {
+  if (acceptJournal(result)) {
+    upload_.received += buffer_.used;
+    buffer_.clear();
+    snprintf(reply, capacity, "ACK %s next=%u", upload_.id, unsigned((upload_.received + 47) / 48));
+    return;
+  }
+  const char *error = sealed_ ? outcome_ :
+      result == WriteResult::FileError ? "Error: incomplete block write; retry the block" :
+      result == WriteResult::ReadError ? "Error: block readback failed; retry the block" :
+      "Error: chunk progress commit failed; retry the block";
+  snprintf(reply, capacity, "%s", error);
+}
+
+bool MastSource::pollBlock(uint32_t token, char *reply, size_t capacity) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if ((token & 1) && wasmSource_) return wasmSource_->pollBlock(token, reply, capacity);
+  if ((token >> 1) == sequence_ && (token & 1) == wasmRuntime_) {
+    if (writing_) return false;
+    snprintf(reply, capacity, "%s", receipt_);
+    return true;
+  }
+#endif
+  snprintf(reply, capacity, "Error: block receipt expired; resume with begin");
+  return true;
+}
+
+void MastSource::execute(const char *input, char *reply, size_t capacity, Block *block) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (writing_) {
+    if (strcmp(input, "status") && strcmp(input, "hash")) {
+      snprintf(reply, capacity, "Error: source block write pending"); return;
+    }
+  } else {
+    buffer_.expire(millis());
+  }
+#else
   buffer_.expire(millis());
+#endif
   const auto respond = [&](const char *text) { snprintf(reply, capacity, "%s", text); };
   if (!wasmRuntime_ && !strncmp(input, "wasm ", 5)) {
     if (!wasmSource_) {
@@ -641,7 +696,7 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
         (!liveActive_ && strcmp(command, "remove") && strcmp(command, "retry")))) {
       respond("Error: Lua source activation busy or pending; apply or remove it first"); return;
     }
-    wasmSource_->execute(command, reply, capacity);
+    wasmSource_->execute(command, reply, capacity, block);
     publishReadiness();
     return;
   }
@@ -657,6 +712,11 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
       !strcmp(input, "hash") || !strcmp(input, "metadata") || !strcmp(input, "help");
   const bool packageCancel = !strcmp(input, "cancel") && packageFetch.pending &&
       packageFetch.wasm == wasmRuntime_;
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (!readOnly && wasmSource_ && wasmSource_->writing_) {
+    respond("Error: Wasm source block write pending"); return;
+  }
+#endif
   if (!readOnly && !packageCancel && !wasmRuntime_ && wasmSource_ &&
       (wasmSource_->phase_ != Phase::Idle || wasmSource_->livePending_ || wasmSource_->publication_ ||
        (!wasmSource_->liveActive_ && strcmp(input, "remove") && strcmp(input, "retry")))) {
@@ -1001,52 +1061,69 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
     unsigned index;
     const unsigned lastChunk = unsigned((sourceLimit() + 47) / 48 - 1);
     char encoded[97];
-    if (sscanf(input, "chunk %16s %u %96s %c", id, &index, encoded, &extra) != 3 ||
-        !upload_.size || strcmp(id, upload_.id) || index > lastChunk) {
+    const bool parsed = block ? sscanf(input, "chunk %16s %u %c", id, &index, &extra) == 2 :
+        sscanf(input, "chunk %16s %u %96s %c", id, &index, encoded, &extra) == 3;
+    if (!parsed || !upload_.size || strcmp(id, upload_.id) || index > lastChunk) {
       respond("Error: invalid upload/chunk"); return;
     }
-    const size_t offset = size_t(index) * 48;
+    const size_t offset = size_t(index) * TransferCell;
     const size_t cursor = upload_.received + buffer_.used;
     if (offset > cursor || offset >= upload_.size) {
       snprintf(reply, capacity, "Error: expected chunk %u", unsigned((cursor + 47) / 48)); return;
     }
-    const size_t n = std::min(size_t(upload_.size - offset), TransferCell);
-    uint8_t bytes[TransferCell];
-    if (!decode(encoded, bytes, n)) { respond("Error: invalid chunk hex/length"); return; }
+    const size_t remaining = upload_.size - offset;
+    const size_t n = block ? block->size : std::min(remaining, TransferCell);
+    uint8_t decoded[TransferCell];
+    if (!n || n > TransferBytes || n > remaining || (n != remaining && n % TransferCell) ||
+        (!block && !decode(encoded, decoded, n))) {
+      respond("Error: invalid chunk hex/length"); return;
+    }
+    const auto *bytes = block ? block->bytes : decoded;
     if (offset < upload_.received) {
-      uint8_t check[TransferCell];
-      auto file = SPIFFS.open(uploadPath(), "r");
-      if (!file || !file.seek(offset) || file.read(check, n) != n || memcmp(check, bytes, n)) {
+      if (offset + n > upload_.received || !verifyDeploymentBlock(uploadPath(), offset, bytes, n, false)) {
         respond("Error: conflicting duplicate chunk"); return;
       }
     } else {
-      if (offset - upload_.received > TransferBytes - n) {
+      const size_t at = offset - upload_.received;
+      if (at > TransferBytes - n) {
         respond("Error: previous block was not saved; resume with begin"); return;
       }
       if (!buffer_.acquire(millis())) { respond("Error: upload buffer unavailable"); return; }
-      auto *cell = buffer_.bytes.get() + (offset - upload_.received);
-      if (offset < cursor && memcmp(cell, bytes, n)) {
+      auto *cell = buffer_.bytes.get() + at;
+      const size_t overlap = std::min(n, cursor - offset);
+      if (overlap && memcmp(cell, bytes, overlap)) {
         respond("Error: conflicting duplicate chunk"); return;
       }
-      if (offset == cursor) {
-        memcpy(cell, bytes, n);
-        buffer_.used += n;
-      }
+      memcpy(cell + overlap, bytes + overlap, n - overlap);
+      buffer_.used += n - overlap;
       if (buffer_.used == TransferBytes || upload_.received + buffer_.used == upload_.size) {
-        const auto path = uploadPath();
-        if (!writeDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used)) {
-          respond("Error: incomplete block write; retry the block"); return;
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+        if (block) {
+          // Lend the immutable block and journal to one writer. Dispatch
+          // publishes its result even if the client has disconnected.
+          written_ = false;
+#ifdef ARDUINO_ARCH_ESP32
+          auto task = [](void *arg) {
+            auto *target = static_cast<MastSource *>(arg);
+            target->writtenResult_ = target->writeBlock();
+            target->written_.store(true);
+            vTaskDelete(nullptr);
+          };
+          if (xTaskCreatePinnedToCore(task, "source-write", 6144, this, 1, nullptr, 0) != pdPASS) {
+            respond("Error: source writer unavailable; retry the block"); return;
+          }
+#else
+          writtenResult_ = writeBlock();
+          written_ = true;
+#endif
+          writing_ = true;
+          sequence_ = (sequence_ % 0x7fffffff) + 1;
+          block->pending = (sequence_ << 1) | wasmRuntime_;
+          return;
         }
-        if (!verifyDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used)) {
-          respond("Error: block readback failed; retry the block"); return;
-        }
-        auto next = upload_;
-        next.received += buffer_.used;
-        if (!save(deployed_, next)) {
-          respond("Error: chunk progress commit failed; retry the block"); return;
-        }
-        upload_ = next;
-        buffer_.clear();
+#endif
+        finishBlock(writeBlock(), reply, capacity);
+        return;
       }
     }
     snprintf(reply, capacity, "ACK %s next=%u%s", id,
@@ -1151,6 +1228,13 @@ void MastSource::loop() {
   publishReadiness();
 }
 void MastSource::serviceLoop() {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (writing_) {
+    if (!written_.load()) return;
+    finishBlock(writtenResult_, receipt_, sizeof(receipt_));
+    writing_ = false;
+  }
+#endif
   buffer_.expire(millis());
   if (wasmSource_ && phase_ == Phase::Idle && !livePending_) {
     wasmSource_->loop();
@@ -1293,7 +1377,6 @@ void MastSource::serviceLoop() {
       }
       publication_ = token;
     }
-    stopValidation();
     phase_ = Phase::Commit;
   }
   if (phase_ == Phase::Commit) {
@@ -1327,6 +1410,17 @@ void MastSource::serviceLoop() {
     liveActive_ = false;
     liveRetries_ = 0; retryAt_ = 0;
     strcpy(outcome_, "source durably saved; live activation pending");
+#if !ONCHIP_BOT_SINGLE_SESSION
+    if (publication_ && bot.sourceReady() && !(wasmRuntime_ && candidate_ == Bundled)) {
+      bot.setRuntimeAdmission(wasmRuntime_, false);
+      if (bot.activateStaged(publication_, &validator())) {
+        livePending_ = false;
+        phase_ = Phase::ActivateLive;
+      }
+    }
+    // Offline saves, startup and retries use the verified file loader.
+    stopValidation();
+#endif
     return;
   }
   if (phase_ == Phase::Idle && livePending_) {

@@ -195,7 +195,10 @@ radio dispatch. Queue data uses PSRAM when available; the control block and
 increment the cumulative `get diagnostics` counters. `stats system` reports
 the reset reason, maximum active loop duration and loop-start gap in
 microseconds, remaining diagnostics stack low-water in bytes and whether the
-queue uses PSRAM. These measurements reset at reboot. Use `stats memory`'s
+queue uses PSRAM. These measurements reset at reboot. Run `stats loop`
+before and after an upload to measure the intervening loop count, peak
+duration, maximum gap and counts of gaps of at least 10 ms and 50 ms.
+Each read starts a new interval for all clients. Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.
 
@@ -553,7 +556,7 @@ These commands work through either authenticated backend:
 | `bot channel-wait [on\|off]` | Read or grant selected-channel follow-up waits; off by default, no authenticated individual sender |
 | `bot mesh` | Applied name, destination count, channel-wait grant and epoch |
 | `bot discovery [status\|on\|off]` | Persist/apply native base telemetry and path-discovery replies for signed contacts; default off, no location/environment or management grant |
-| `bot limits` | Zero command cooldown; worker/I/O bounds; default VM load/init/active limits of 330/50/20 ms; native TX airtime admission |
+| `bot limits` | Zero command cooldown; worker/I/O bounds; default Aspen VM load/init/active limits of 1,000/100/100 ms; native TX airtime admission |
 | `bot contention` | Read-only jitter/suppression counters and its unauthenticated, best-effort semantics |
 | `bot cancel` | Cancel other running commands/events and delayed collectors; admitted effects can have committed; autonomous reminders unchanged |
 
@@ -1765,24 +1768,31 @@ Both transports use these bounded commands:
 
 The CLI and web editor negotiate [bulk transfers](MAST_BETA_PROTOCOL_V1.md#bulk-transfers).
 Each runtime accepts one source upload at a time. The CLI packs up to 144
-bytes per LoRa packet and repairs missing cells. It learns the route at
-login or follows [the repeaters you specify](../../tools/hardware/RF_ADMIN.md#choose-a-route).
+bytes per LoRa packet and repairs missing cells. When Aspen advertises
+LZ4 support, the CLI compresses individual Lua and Wasm blocks that save
+at least 16 bytes. The size limit, signature and hash cover the original
+file. Send plain source or a portable Wasm module as usual.
+The CLI learns the route at login or follows [the repeaters you specify](../../tools/hardware/RF_ADMIN.md#choose-a-route).
 The web editor sends up to 3072 bytes per request. The client detects
 older firmware and uses its supported transfer format.
 
 Aspen writes 3072 bytes at a time, plus the final remainder, directly to the
-free slot. Each write is read back before the NVS journal advances. A 32 KiB
-source takes 11 writes. Repeat `begin` with the same ID, size and hash after a
-disconnect or restart. Resume at its `next` index. An unfinished RAM block
+free slot. A worker writes and reads back each bulk block while dispatch
+continues servicing the radio. The durable reply follows the NVS journal
+commit. A 32 KiB source takes 11 application writes. After a disconnect or
+restart, repeat `begin` with the same ID, size and hash. Resume at its
+`next` index. An unfinished RAM block
 expires after two minutes of inactivity. Use `cancel` to release the upload
 before switching to another file.
 
 The active and previous slots remain available during upload. Aspen
 checks the candidate size, SHA-256, package compatibility and VM initialization
 before publication. One journal change selects the new program and makes
-the old selection available for rollback. Activation, restart and rollback
-read the selected slot directly. A routine learned-contact checkpoint can
-wait up to 30 extra seconds during deployment. Explicit saves still run.
+the old selection available for rollback. The running bot takes over the
+validated VM. Restart and explicit retry check the selected file again.
+Rollback validates the previous slot before switching. A routine
+learned-contact checkpoint can wait up to 30 extra seconds during
+deployment. Explicit saves still run.
 
 Poll `status` while `state=pending`, including during automatic live retries.
 Check `hash` when the state reaches `active` or `saved`. A disabled bot loads

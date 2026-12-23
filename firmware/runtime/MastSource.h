@@ -9,6 +9,7 @@ bool mastRecord(const char *key, void *data, size_t size, bool write, bool &pres
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "BotWorker.h"
 #include "TransferBlock.h"
+#include <atomic>
 
 namespace onchip {
 struct MastPackageMetadata {
@@ -21,7 +22,13 @@ public:
   MastSource() = default;
   ~MastSource() { stop(); }
   bool begin();
-  void execute(const char *command, char *reply, size_t capacity);
+  struct Block {
+    const uint8_t *bytes;
+    size_t size;
+    uint32_t pending = 0;
+  };
+  void execute(const char *command, char *reply, size_t capacity, Block *block = nullptr);
+  bool pollBlock(uint32_t token, char *reply, size_t capacity);
   void loop();
   void stop();
 #if defined(MESHCORE_HOST_BOT_SOURCE) && MESHCORE_HOST_BOT_SOURCE
@@ -39,6 +46,16 @@ private:
   uint8_t freeSlot() const;
   const char *uploadPath() const { return slotPath(freeSlot()); }
   TransferBlock buffer_;
+  enum class WriteResult { Complete, FileError, ReadError, JournalError, Uncertain };
+  WriteResult writeBlock() const;
+  void finishBlock(WriteResult result, char *reply, size_t capacity);
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  bool writing_ = false;
+  std::atomic<bool> written_{false};
+  WriteResult writtenResult_ = WriteResult::FileError;
+  uint32_t sequence_ = 0;
+  char receipt_[96]{};
+#endif
   const char *journalKey() const;
   size_t bundledSize() const;
   size_t sourceLimit() const { return wasmRuntime_ ? BotWasmPackageLimit : BotLuaSourceLimit; }
@@ -90,7 +107,11 @@ private:
   bool compatible(const MastPackageMetadata &active, const MastPackageMetadata &candidate,
                   bool rollback, char *error, size_t capacity) const;
   bool acceptPackageFetch(const BotHttpsFetchResult &result);
-  bool save(const Deployment &deployment, const Upload &upload);
+  WriteResult writeJournal(const Deployment &deployment, const Upload &upload) const;
+  bool acceptJournal(WriteResult result);
+  bool save(const Deployment &deployment, const Upload &upload) {
+    return acceptJournal(writeJournal(deployment, upload));
+  }
   bool offlineLuaPublicationCurrent() const;
   void fail(const char *message);
   void liveFailed(const char *message);

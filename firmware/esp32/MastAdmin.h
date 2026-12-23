@@ -21,7 +21,7 @@ public:
   enum class Transport { Other, NativeEncrypted, AuthenticatedWeb };
   struct Reply {
     char text[TextLimit + 1]{};
-    uint32_t ticket = 0;
+    uint32_t ticket = 0, block = 0;
   };
   struct WifiCredentials {
     char ssid[33]{}, password[65]{};
@@ -40,6 +40,7 @@ public:
     bool part(const uint8_t *data, size_t size);
   };
   void bulk(const char *text, Reply &reply, Window *window = nullptr, const uint8_t *sender = nullptr);
+  bool pollBlock(Reply &reply);
   void acknowledged(uint32_t ticket, bool transmitted);
   void loop();
   static bool loadWifi(WifiCredentials &credentials, bool &present);

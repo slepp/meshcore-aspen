@@ -231,7 +231,7 @@ constexpr Help topics[] = {
     {"radio-controls", "get/set cad on|off; int.thresh 0..255; agc.reset.interval 0..1020 seconds (4s units); rxboost on|off; af 0..9; saved after reply"},
     {"autoadvert", "get autoadvert; set autoadvert on|off; saved/live device-wide startup/periodic adverts; manual app/admin adverts unchanged"},
     {"sntp", "get sntp.current|server|interval; set sntp.server HOST|off; set sntp.interval 60..86400; seconds; saved/live; current: fresh SNTP/GPS only"},
-    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system"},
+    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system|loop"},
     {"mqtt", "mqtt status|uri|name|iata|prefix|audience|format|filter; FIELD VALUE; username|password|ca clear|HEX; commit|discard; reboot applies"},
     {"cloudroom", "cloudroom join CODE[@HOST]|create CODE[@HOST] NAME|convert CODE[@HOST]|invite|unlink [ALIAS]; Management RF"},
     {"cloudroom", "cloudroom 2/3: list [N]|nodes [N]|revoke ID|password [PW|open|new]|share on|off|probe [HOST]|result; help cloudroom 3", 2},
@@ -1577,6 +1577,42 @@ bool MastAdmin::Window::part(const uint8_t *data, size_t size) {
   return true;
 }
 
+// Decode an independent LZ4 block into one fixed buffer. Reject a bad
+// sequence before the destination sees any of its bytes.
+static bool expandBlock(const uint8_t *src, size_t size, uint8_t *out, size_t limit) {
+  size_t in = 0, used = 0;
+  const auto length = [&](size_t &n) {
+    if (n == 15) {
+      uint8_t extra;
+      do {
+        if (in == size) return false;
+        extra = src[in++];
+        n += extra;
+        if (n > limit) return false;
+      } while (extra == 255);
+    }
+    return true;
+  };
+  while (in < size) {
+    const uint8_t token = src[in++];
+    size_t literals = token >> 4;
+    if (!length(literals) || literals > size - in || literals > limit - used) return false;
+    memcpy(out + used, src + in, literals);
+    in += literals;
+    used += literals;
+    if (in == size) return used == limit && literals >= 5 && !(token & 15);
+    if (size - in < 2 || limit - used < 12) return false;
+    const size_t distance = src[in] | (unsigned(src[in + 1]) << 8);
+    in += 2;
+    size_t match = token & 15;
+    if (!distance || distance > used || !length(match) || match + 4 > limit - used - 5)
+      return false;
+    // A match may overlap the bytes just produced.
+    for (size_t i = 0; i < match + 4; ++i, ++used) out[used] = out[used - distance];
+  }
+  return false;
+}
+
 // The web mailbox supplies a complete block. On radio, only this request
 // crosses the durable replay barrier. Parts alone cannot execute commands.
 void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8_t *sender) {
@@ -1589,7 +1625,7 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
       sscanf(text, "%8s %16[0-9a-f] %5u %4u %64[0-9a-f]%n",
              kind, id, &base, &size, digest, &end) != 5 || strlen(id) != 16 ||
       !hex(digest, expected, 32) || !size || size > TransferBytes || base > 65535 ||
-      (window ? text[end] != 0 : text[end] != ' ')) {
+      (!window && text[end] != ' ')) {
     strcpy(reply.text, "Error: invalid transfer block"); return;
   }
   const char *prefix = !strcmp(kind, "lua") ? "source" :
@@ -1599,7 +1635,16 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
                        !strcmp(kind, "data") ? "data" :
                        window && !strcmp(kind, "room") ? "cloudroom config" : nullptr;
   if (!prefix) { strcpy(reply.text, "Error: unsupported block destination"); return; }
-  TransferBlock web;
+  unsigned expanded = 0;
+  if (window && text[end]) {
+    int consumed = 0;
+    if ((strcmp(kind, "lua") && strcmp(kind, "wasm")) ||
+        text[end] != ' ' || sscanf(text + end, " lz4=%4u%n", &expanded, &consumed) != 1 ||
+        text[end + consumed] || expanded <= size || expanded > TransferBytes) {
+      strcpy(reply.text, "Error: invalid LZ4 source block"); return;
+    }
+  }
+  TransferBlock scratch;
   const uint8_t *bytes;
   if (window) {
     window->block.expire(millis());
@@ -1614,15 +1659,36 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
     }
     bytes = window->block.bytes.get();
   } else {
-    if (!web.acquire(millis()) || !hex(text + end + 1, web.bytes.get(), size)) {
+    if (!scratch.acquire(millis()) || !hex(text + end + 1, scratch.bytes.get(), size)) {
       strcpy(reply.text, "Error: invalid web block bytes or buffer unavailable"); return;
     }
-    bytes = web.bytes.get();
+    bytes = scratch.bytes.get();
+  }
+  if (expanded) {
+    if (!scratch.acquire(millis())) {
+      strcpy(reply.text, "Error: source buffer unavailable"); return;
+    }
+    if (!expandBlock(bytes, size, scratch.bytes.get(), expanded)) {
+      window->block.clear();
+      snprintf(reply.text, sizeof(reply.text), "RESEND %.16s", digest);
+      return;
+    }
+    bytes = scratch.bytes.get();
+    size = expanded;
   }
   mesh::Utils::sha256(actual, 32, bytes, size);
   if (memcmp(actual, expected, sizeof(actual))) {
     if (window) window->block.clear();
     snprintf(reply.text, sizeof(reply.text), "RESEND %.16s", digest);
+    return;
+  }
+  if (!strncmp(prefix, "source", 6)) {
+    char command[48];
+    snprintf(command, sizeof(command), "%schunk %s %u", !strcmp(kind, "wasm") ? "wasm " : "", id, base);
+    MastSource::Block block{bytes, size};
+    source_.execute(command, reply.text, sizeof(reply.text), &block);
+    reply.block = block.pending;
+    if (window) window->block.clear();
     return;
   }
   // Feed only the allowlisted receiver. Its own length, duplicate, offset,
@@ -1644,6 +1710,14 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
   if (window) window->block.clear();
 }
 
+bool MastAdmin::pollBlock(Reply &reply) {
+  // The native transport has already prepended its correlation tag.
+  const size_t prefix = strlen(reply.text);
+  if (!source_.pollBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
+  reply.block = 0;
+  return true;
+}
+
 void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob,
                         Transport transport, const uint8_t *nativeSender, size_t replyCapacity) {
   reply = {};
@@ -1652,7 +1726,7 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
   }
   if (input && !strcmp(input, "bulk api")) {
     strcpy(reply.text, transport == Transport::NativeEncrypted ?
-           "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3" :
+           "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512" :
            "Bulk v1 cells=64 bytes=3072 timeout=120");
     return;
   }

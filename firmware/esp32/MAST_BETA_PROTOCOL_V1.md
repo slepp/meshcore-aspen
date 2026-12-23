@@ -49,7 +49,7 @@ not a parallel encryption/framing implementation.
 | RF binary reads | Native `REQ`: timestamp:u32le, type:u8, native padding; type 1=status, 3=telemetry, 7=owner information. Type 7 returns the echoed timestamp followed by `firmware_version\nmanagement_name\nowner_text`, without a required NUL. Long owner text is shortened to fit cipher padding and the return path; `get owner.info` reads all 119 bytes. Other role-specific requests remain unsupported |
 | Public owner lookup | Native direct `ANON_REQ`: timestamp:u32le, type=2, encoded return path and native padding. Reply is timestamp echo:u32le, server clock:u32le, `management_name\nowner_text`; returned directly along the supplied path. No login or replay slot is required. Four valid queries per three-minute window; owner text is public |
 | RF correlation | Send `hhhhhhhhhhhhhhhh|COMMAND` with a unique 16-lowercase-hex tag. Reply echoes that prefix; strip it before parsing. Existing two-hex tags and untagged CLI also work |
-| RF limits/session | Text maximum 162 bytes **including tag**: 145 command bytes with the recommended tag. Four ordinary full principals plus a reserved compiled-owner record/session have durable timestamp high-water marks. Persist strictly increasing u32 timestamps across distinct requests and restarts; exact authenticated retries reuse their cached result. Sessions expire after 15 minutes idle and are lost on reboot. Successful login is limited to once/second per principal; invalid credentials do not consume that gate |
+| RF limits/session | Text maximum 162 bytes **including tag**: 145 command bytes with the recommended tag. Aspen stores durable timestamp limits for ten ordinary principals and the compiled owner. Persist strictly increasing u32 timestamps across distinct requests and restarts; exact authenticated retries reuse their cached result. Sessions expire after 15 minutes idle and are lost on reboot. Successful login is limited to once/second per principal; invalid credentials do not consume that gate |
 | Web login | `POST /admin/login`, raw password body, no newline or JSON. Success: HTTP 200, body is 32 lowercase hex characters. A wrong password is answered with 403 after a fixed 300 ms wait; there is no lockout |
 | Web command | `POST /admin/command`, header `X-Mast-Session: TOKEN`, raw printable ASCII command body, 1..162 bytes except for [bulk transfers](#bulk-transfers). Success transport response: HTTP 200, raw command-result text, maximum 162 bytes; no RF tag |
 | Web logout | `POST /admin/logout` with the same header; empty body allowed. Success body `Logged out` |
@@ -250,8 +250,10 @@ machine-readable deployment result.
 
 ## Bulk transfers
 
-After login, `bulk api` returns `Bulk v2 cells=64 bytes=3072 timeout=120 pack=3`
-over encrypted Management RF and `Bulk v1 cells=64 bytes=3072 timeout=120`
+After login, encrypted Management RF answers `bulk api` with
+`Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512`.
+Earlier v2 radios accept raw packed cells. Use only advertised options.
+The same query returns `Bulk v1 cells=64 bytes=3072 timeout=120`
 on the web. Older RF endpoints advertising v1 take `part HASH16 I HEX`
 as untagged encrypted CLI text, one cell at a time. Without a supported
 bulk capability, use numbered `chunk` commands.
@@ -262,6 +264,14 @@ on a 48-byte cell boundary. `BASE` is the zero-based cell index in the upload,
 of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
 `packet1`, `data` or, over encrypted Management RF only, `room` as `KIND`.
 
+* With `reserve=512`, a radio client can send the tagged command
+  `bulk reserve` at timestamp T. Before transmission, persist T + 512
+  as the clock value for the next connection. Aspen saves the same upper
+  bound before replying `Reserved 512`. Only the current login can use
+  T + 1 through T + 512. Commands consume increasing timestamps in RAM.
+  Parts may arrive out of order above the last consumed timestamp.
+  After a lost reply, disconnect or restart, log in above the saved bound.
+  Outside a reservation, Aspen persists each command timestamp.
 * On the web, POST `bulk KIND ID BASE SIZE HASH HEX` to `/admin/command`
   with the session header. Only this command accepts the larger body, up to
   6271 ASCII bytes. Send a full 3072 bytes except at the end of the file.
@@ -275,16 +285,26 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
 * Send `bulk KIND ID BASE SIZE HASH` as a tagged CLI command after the
   window. Each login has one window. Parts may arrive in any order and
   have no individual reply or flash effect. The block command advances
-  the saved replay timestamp and submits verified bytes to the destination.
+  the session's replay cursor and submits verified bytes to the destination.
   Direct transfers use up to eight data packets per window. Routed transfers
   can fill a 64-cell block. The client listens for up to two nearby forwards
   per packet, with a timeout based on the capability round trip.
+* With `lz4=1`, a Lua or Wasm window can use
+  `bulk KIND ID BASE SIZE HASH lz4=RAW`. Send one independent LZ4 block
+  without a frame header, size prefix or dictionary. Here `SIZE` counts
+  compressed bytes and `RAW` counts original bytes, with
+  `1 <= SIZE < RAW <= 3072`. Cell numbers within this window and missing
+  bits refer to compressed bytes. `BASE`, `HASH`, its eight-byte prefix,
+  the saved cursor and `next` always refer to the original bytes. The
+  receiver checks the output length and hash before accepting any of it.
+  A source window must fit within one storage block and end on a 48-byte
+  boundary or at EOF. Raw and compressed windows can alternate.
 * `MISS HASH16 MASK` requests missing or wrong-length cells. `HASH16` is
   the first 16 hex digits of the window hash. Bit zero of the 16-digit hex
   mask requests cell zero. Pack adjacent requested cells together, use
   fresh timestamps and repeat the block request. `RESEND HASH16` requests
-  the whole window after a digest mismatch. Incomplete windows expire
-  after 120 seconds without a part. A new login starts empty.
+  the whole window after a decoding error or digest mismatch. Incomplete
+  windows expire after 120 seconds without a part. A new login starts empty.
 * Success returns the destination's last chunk reply. Only whole storage
   blocks and the final remainder reach flash. The CLI allows five window
   exchanges before stopping. Resume from `begin` if the client disconnects.

@@ -29,9 +29,10 @@ inline bool writeDeploymentBlock(const char *path, size_t offset, const uint8_t 
 #endif
 }
 
-inline bool verifyDeploymentBlock(const char *path, size_t offset, const uint8_t *data, size_t size) {
+inline bool verifyDeploymentBlock(const char *path, size_t offset, const uint8_t *data, size_t size,
+                                  bool requireEnd = true) {
   auto file = SPIFFS.open(path, "r");
-  if (!file || file.size() != offset + size || (offset && !file.seek(offset))) return false;
+  if (!file || (requireEnd && file.size() != offset + size) || (offset && !file.seek(offset))) return false;
   uint8_t check[256];
   while (size) {
     const size_t n = size < sizeof(check) ? size : sizeof(check);

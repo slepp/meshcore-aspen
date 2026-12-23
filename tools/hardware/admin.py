@@ -239,13 +239,23 @@ class NativeClient:
 
     def exchange(self, text, login=False, room=False, *, part=False):
         self.timestamp = max(self.timestamp + 1, int(time.time()))
-        if not 0 < self.timestamp <= 0xffffffff:
+        reserve = not login and not part and text == "bulk reserve"
+        through = self.timestamp + (512 if reserve else 0)
+        if not 0 < through <= 0xffffffff:
             raise ValueError("Native timestamp exhausted")
-        fd = os.open(self.clock_file, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(str(self.timestamp))
-            stream.flush()
-            os.fsync(stream.fileno())
+        if through > getattr(self, "reserved", 0):
+            # Persist before transmission. A crash or a lost reply burns the
+            # whole range on reconnect, even on a client that never got the ACK.
+            temporary = self.clock_file.with_name(".clock-" + secrets.token_hex(8))
+            directory = os.open(self.clock_file.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                write_new_file(temporary, str(through).encode("ascii"), 0o600)
+                os.replace(temporary, self.clock_file)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+                temporary.unlink(missing_ok=True)
+            self.reserved = through
         prefix = "" if login or part or not self.tagged else f"{self.tag:016x}|"
         self.tag = (self.tag + 1) % (1 << 64)
         packed = part and isinstance(text, bytes)
@@ -593,10 +603,51 @@ BULK_API = "Bulk v1 cells=64 bytes=3072 timeout=120"
 PACKED_API = "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3"
 
 
-def bulk_window(client, kind, identifier, base, payload, *, packed=False):
+def lz4_block(data):
+    """Encode one independent LZ4 block. Keep five final literals and the
+    last match at least twelve bytes from EOF for standard block decoders.
+    """
+    out = bytearray()
+    last = {}
+
+    def length(n):
+        if n >= 15:
+            more, tail = divmod(n - 15, 255)
+            out.extend(b"\xff" * more)
+            out.append(tail)
+
+    start = i = 0
+    while i <= len(data) - 12:
+        key = data[i:i+4]
+        prev = last.get(key)
+        last[key] = i
+        if prev is None:
+            i += 1
+            continue
+        match = 4
+        while i + match < len(data) - 5 and data[prev + match] == data[i + match]:
+            match += 1
+        out.append((min(i - start, 15) << 4) | min(match - 4, 15))
+        length(i - start)
+        out.extend(data[start:i])
+        out.extend((i - prev).to_bytes(2, "little"))
+        length(match - 4)
+        i += match
+        start = i
+    out.append(min(len(data) - start, 15) << 4)
+    length(len(data) - start)
+    out.extend(data[start:])
+    return bytes(out)
+
+
+def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None):
     """Only the numbered bytes are repeatable. Never retry a publication."""
     digest = hashlib.sha256(payload).hexdigest()
-    header = f"bulk {kind} {identifier} {base} {len(payload)} {digest}"
+    encoding = ""
+    if compressed is not None:
+        encoding = f" lz4={len(payload)}"
+        payload = compressed
+    header = f"bulk {kind} {identifier} {base} {len(payload)} {digest}{encoding}"
     count = (len(payload) + CHUNK - 1) // CHUNK
     full = (1 << count) - 1
     missing = full
@@ -651,7 +702,12 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
         api = transport.command("bulk api")
         if radio:
             transport.forward_wait = max(.35, min(4., time.monotonic() - started))
-    packed = radio and api == PACKED_API
+    reserve = radio and api == PACKED_API + " lz4=1 reserve=512"
+    lz4 = reserve or (radio and api == PACKED_API + " lz4=1")
+    if reserve and len(payload) - received > 3 * CHUNK:
+        if transport.command("bulk reserve") != "Reserved 512":
+            raise ValueError("Radio did not confirm the upload timestamp range")
+    packed = lz4 or (radio and api == PACKED_API)
     bulk = packed or api == BULK_API
     # Direct KISS bursts leave room for the final request. A routed
     # transmitter yields to each forwarder and can span a storage block.
@@ -664,10 +720,20 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
     while offset < len(payload):
         boundary = (offset // 3072 + 1) * 3072
         data = payload[offset:min(offset + cells * CHUNK, boundary)]
+        compressed = None
+        if lz4 and prefix == "source":
+            # A compressible page group may fit in one direct KISS burst.
+            raw = payload[offset:boundary]
+            wire = lz4_block(raw)
+            if len(wire) > cells * CHUNK and len(raw) > len(data):
+                raw = data
+                wire = lz4_block(raw)
+            if len(wire) + 16 <= len(raw) and len(wire) <= cells * CHUNK:
+                data, compressed = raw, wire
         index = offset // CHUNK
         end = offset + len(data)
         if bulk:
-            response = bulk_window(transport, kind, identifier, index, data, packed=packed)
+            response = bulk_window(transport, kind, identifier, index, data, packed=packed, compressed=compressed)
         else:
             command = f"{prefix} chunk {identifier} {index} {data.hex()}"
             for attempt in range(3):

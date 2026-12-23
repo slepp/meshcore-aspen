@@ -1329,8 +1329,9 @@ as an automatic migration.
 Use [BOT_DEVELOPMENT.md](BOT_DEVELOPMENT.md) for package creation, optional
 signatures, the Make workflow and host replay. `source metadata` and
 `source api` provide the current active contract to the authenticated CLI.
-Package bytes continue over the existing resumable RF/web source transfer;
-there is no archive, decompressor or per-handler VM.
+The uploader can compress individual blocks of the package on LoRa.
+The storage slot holds the original bytes for validation and restart.
+Lua files in a source set share one VM.
 
 Message and path capacities come from the pinned native headers and
 `Mesh::createDatagram` admission rule: 184 payload bytes minus MAC/padding
@@ -3001,16 +3002,12 @@ starts independently of all selectable roles and remains addressable when
 the bot is disabled. Loading/compiling/activating bot source does not require
 repeater, room or companion roles to be enabled.
 
-The beta RF adapter reuses native `ANON_REQ` login (trusted full-key
-ACL or administrator password), followed by encrypted `TXT_MSG` CLI framing.
-`meshcore_py` can send the CLI text unchanged. Native MeshCore has no arbitrary
-file-chunk transfer or compression, and `PAYLOAD_TYPE_MULTIPART` is ACK-only;
-do not repurpose it for script chunks. With a 184-byte packet payload,
-practical CLI text is approximately 162 bytes **before transfer metadata**.
-Longer scripts use the bounded numbered-chunk extension in the opt-in beta
-management backend, which RF and web share. Existing signed role-selection
-and status/receipt behavior is preserved. The underlying bot hooks remain
-transport-independent and are not themselves authorization boundaries.
+The RF adapter uses native `ANON_REQ` login and encrypted `TXT_MSG`
+commands. Aspen's [bulk protocol](../esp32/MAST_BETA_PROTOCOL_V1.md#bulk-transfers)
+adds packed binary parts and optional per-window LZ4 compression for source
+uploads. The transport expands each compressed block and verifies its hash
+before writing the original bytes. Web uploads and older numbered chunks
+share the same source buffer and journal.
 
 The transport-independent hook sequence is:
 
@@ -3029,19 +3026,21 @@ The transport-independent hook sequence is:
 
 The loader accepts the three Lua and three Wasm slot paths and the local
 runner's fixed `BotStagedSourcePath`. It opens files read-only, checks the
-advertised limit and exact size, reads at most 256 bytes at a time and verifies
+advertised limit and exact size, reads at most 1,024 bytes at a time and verifies
 EOF and SHA-256. The read deadline covers open through hashing, 500 ms on
 Aspen and 100 ms on compact profiles. A blocking SDK call can return late.
-Compilation then uses the same independent phase budgets as RAM staging:
-one-second aggregate load (330 ms on compact profiles) followed by at most 100 ms initialization (50 ms compact); retained
-teardown runs no script finalizers.
-Activation uses the verified RAM snapshot, so subsequent file edits/removal
-cannot change its code. Filesystem access is never exposed to Lua.
+For retained Lua, source framing, compilation and declaration checks use
+the aggregate one-second load budget (330 ms on compact profiles). Lua
+chunks and module initializers share 100 ms (50 ms on compact profiles).
+Teardown runs no script finalizers.
 
-`stageSource(source, length)` remains available for trusted in-memory callers.
-Neither entry point accepts a codec parameter or performs decompression.
-Codec bytes never request decompression; only bytes that pass normal Lua
-text-only validation can proceed.
+For live deployment, Aspen validates in a separate worker while the old
+program keeps running. It reserves the command namespace against the
+other runtime, commits the selection, then transfers the initialized
+candidate to the command worker under the same reservation. The worker
+assigns a fresh runtime generation and swaps sessions between requests.
+Startup and explicit reload use the file loader. Trusted in-memory callers
+can still use `stageSource(source, length)` with uncompressed bytes.
 
 Calls are dispatch-thread-only and reject busy/invalid requests explicitly.
 Do not invoke them directly from an HTTP callback, treat a staging return as

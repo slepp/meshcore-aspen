@@ -2993,6 +2993,9 @@ struct BotSession::Impl {
     const size_t size = call.size;
     const bool bundled = bundledSource(source, size);
     for (unsigned phase = 0; phase < (bundled ? 1u : 2u); ++phase) {
+      // Source framing and native declaration checks share the aggregate
+      // loader budget. Each Lua chunk and module initializer uses Init.
+      self.heap.transition(Budget::Load);
 #if ONCHIP_BOT_COMPACT_PROFILE
       call.manifest = phase ? static_cast<BotManifestView *>(&self.program) : &self.natives;
       if (phase) call.manifest->clear();
@@ -3036,7 +3039,9 @@ struct BotSession::Impl {
         self.heap.transition(Budget::Init);
         lua_call(s, 0, 0);
       }
+      self.heap.transition(Budget::Init);
       initializeModules(s);
+      self.heap.transition(Budget::Load);
       validateEvents(s, call);
       validateNetworkApi(s);
       inspectDeclarations(s, call);

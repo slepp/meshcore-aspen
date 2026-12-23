@@ -90,7 +90,7 @@ public:
   bool recoverSource();
   bool sourceSuspended() const;
 #endif
-  bool activate(uint32_t publication = 0);
+  bool activate(uint32_t publication = 0, BotWorker *validated = nullptr);
   bool removeWasm(uint32_t publication = 0);
   // Dispatch-thread namespace reservation; validation never activates a program.
   uint32_t reserveSourcePublication(const BotWorker *validator, bool wasm,

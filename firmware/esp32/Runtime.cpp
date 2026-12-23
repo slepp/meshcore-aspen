@@ -54,6 +54,7 @@ static std::atomic<uint32_t> usbDropped{0}, completedDiagnostics{0};
 static StaticQueue_t diagnosticQueueControl;
 static uint8_t *diagnosticQueueStorage;
 static TaskHandle_t diagnosticTask;
+static uint32_t samples, peakUs, gapUs, over10ms, over50ms;
 static uint32_t loopPeakUs = 0, loopGapPeakUs = 0, previousLoopStart = 0;
 #endif
 static Observer observer;
@@ -349,8 +350,16 @@ bool diagnosticEvent(const char *message, DiagnosticSubsystem subsystem) {
 }
 void diagnosticLoopSample(uint32_t started, uint32_t finished) {
 #ifdef ARDUINO_ARCH_ESP32
-  loopPeakUs = std::max(loopPeakUs, uint32_t(finished - started));
-  if (previousLoopStart) loopGapPeakUs = std::max(loopGapPeakUs, uint32_t(started - previousLoopStart));
+  peakUs = std::max(peakUs, uint32_t(finished - started));
+  loopPeakUs = std::max(loopPeakUs, peakUs);
+  if (previousLoopStart) {
+    const uint32_t gap = started - previousLoopStart;
+    ++samples;
+    if (gap >= 10000) ++over10ms;
+    if (gap >= 50000) ++over50ms;
+    gapUs = std::max(gapUs, gap);
+    loopGapPeakUs = std::max(loopGapPeakUs, gap);
+  }
   previousLoopStart = started;
 #endif
 }
@@ -358,6 +367,12 @@ bool diagnosticsCommand(const char *command, char *reply, size_t capacity) {
   if (!strcmp(command, "get diagnostics")) {
     snprintf(reply, capacity, "Diagnostics completed=%u dropped=%u USB-dropped=%u; since boot",
              completedDiagnostics.load(), droppedDiagnostics.load(), usbDropped.load());
+#ifdef ARDUINO_ARCH_ESP32
+  } else if (!strcmp(command, "stats loop")) {
+    snprintf(reply, capacity, "since_read loops=%u peak_us=%u gap_us=%u gaps_ge_10ms=%u gaps_ge_50ms=%u",
+             samples, peakUs, gapUs, over10ms, over50ms);
+    samples = peakUs = gapUs = over10ms = over50ms = 0;
+#endif
   } else if (!strcmp(command, "stats system")) {
 #ifdef ARDUINO_ARCH_ESP32
     snprintf(reply, capacity, "reset=%u loop_peak_us=%u loop_gap_peak_us=%u diag_stack_free_bytes=%u queue_psram=%u",

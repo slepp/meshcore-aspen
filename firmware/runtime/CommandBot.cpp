@@ -4474,9 +4474,9 @@ bool CommandBot::stageSourceFile(size_t expectedSize, const uint8_t expectedSha2
   }
   return true;
 }
-bool CommandBot::activateStaged(uint32_t publication) {
+bool CommandBot::activateStaged(uint32_t publication, BotWorker *validated) {
   if (!core_ || core_->collecting() || core_->sourceResultReady ||
-      !worker_.activate(publication)) {
+      !worker_.activate(publication, validated)) {
     fault("Command activation busy"); return false;
   }
   return true;
