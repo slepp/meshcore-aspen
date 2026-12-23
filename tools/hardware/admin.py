@@ -649,9 +649,10 @@ def lz4_block(data):
     return bytes(out)
 
 
-def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None):
+def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None, source_cells=None):
     """Only the numbered bytes are repeatable. Never retry a publication."""
     digest = hashlib.sha256(payload).hexdigest()
+    following = base + (len(payload) + CHUNK - 1) // CHUNK
     encoding = ""
     if compressed is not None:
         encoding = f" lz4={len(payload)}"
@@ -660,7 +661,11 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
     count = (len(payload) + CHUNK - 1) // CHUNK
     full = (1 << count) - 1
     missing = full
-    for attempt in range(5):
+    best, remaining = count, 5
+    for attempt in range(10):
+        if not remaining:
+            break
+        remaining -= 1
         try:
             if isinstance(client, NativeClient):
                 todo = missing
@@ -679,7 +684,28 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
             else:
                 reply = client.post("/admin/command", f"{header} {payload.hex()}")
         except TimeoutError:
-            if attempt == 4 or not getattr(client, "retry_commands", True):
+            if not getattr(client, "retry_commands", True):
+                raise
+            # A completed block clears the receiver's bitmap. A lost reply
+            # can therefore look like loss of every part on the next probe.
+            if (isinstance(client, NativeClient) and source_cells is not None and
+                    (following % 64 == 0 or following == source_cells)):
+                status_command = "source wasm status" if kind == "wasm" else "source status"
+                try:
+                    status = client.command(status_command)
+                except TimeoutError:
+                    status = ""
+                if status.startswith("Error:"):
+                    raise ValueError(status)
+                cursor = re.search(r"\bupload=([0-9a-f]{16}|none) next=(\d+)/(\d+)\b", status)
+                if cursor:
+                    if cursor[1] != identifier or int(cursor[3]) != source_cells:
+                        raise ValueError("Source upload changed while awaiting acknowledgement")
+                    if int(cursor[2]) == following:
+                        return f"ACK {identifier} next={following}"
+                    if int(cursor[2]) > following:
+                        raise ValueError("Source upload advanced beyond the expected block")
+            if attempt == 9 or not remaining:
                 raise
             # Probe a radio window before sending any parts again.
             missing = 0
@@ -692,11 +718,13 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
             missing = int(match[1], 16)
             if not 0 < missing <= full:
                 raise ValueError("Invalid missing-cell bitmap")
+            if missing.bit_count() < best:
+                best, remaining = missing.bit_count(), 5
             continue
         if reply.startswith("Error:"):
             raise ValueError(reply)
         return reply
-    raise TimeoutError(f"Block at cell {base} incomplete after five exchanges; resume the upload")
+    raise TimeoutError(f"Block at cell {base} still incomplete; resume the upload")
 
 
 def transfer(client, prefix, identifier, payload, received, progress=None):
@@ -745,7 +773,8 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
         index = offset // CHUNK
         end = offset + len(data)
         if bulk:
-            response = bulk_window(transport, kind, identifier, index, data, packed=packed, compressed=compressed)
+            response = bulk_window(transport, kind, identifier, index, data, packed=packed,
+                                   compressed=compressed, source_cells=count if prefix == "source" else None)
         else:
             command = f"{prefix} chunk {identifier} {index} {data.hex()}"
             for attempt in range(3):

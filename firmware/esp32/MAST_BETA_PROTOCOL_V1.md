@@ -311,8 +311,10 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
   the whole window after a decoding error or digest mismatch. Incomplete
   windows expire after 120 seconds without a part. A new login starts empty.
 * Success returns the destination's last chunk reply. Only whole storage
-  blocks and the final remainder reach flash. The CLI allows five window
-  exchanges before stopping. Resume from `begin` if the client disconnects.
+  blocks and the final remainder reach flash. If a source block reply times
+  out, the CLI checks the upload ID, total cells and durable next cell before
+  sending more parts. It stops after five exchanges without a smaller missing
+  count or ten exchanges in total. Resume from `begin` if the client disconnects.
   Cloud-room settings and bot data stay in memory until their own validation
   and publication steps. A reset drops these uploads and packet upload
   progress. Source uploads resume from the journal.

@@ -1290,6 +1290,48 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         client.wait_for_forward(b"\x02\x80" + payload, b"\x80")
         self.assertEqual(client.connection.recv.call_count, 4)
 
+    def test_lost_block_reply_checks_durable_uncompressed_cursor(self):
+        payload = b"x" * 3072
+        identifier = hashlib.sha256(payload).hexdigest()[:16]
+        for kind, command in (("lua", "source status"), ("wasm", "source wasm status")):
+            radio = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+            radio.exchange = MagicMock()
+            radio.command = MagicMock(side_effect=[
+                TimeoutError(), f"gen=1 upload={identifier} next=64/65 state=active; uploading"])
+            reply = mast_cli.bulk_window(radio, kind, identifier, 0, payload, packed=True,
+                                         compressed=mast_cli.lz4_block(payload), source_cells=65)
+            self.assertEqual(reply, f"ACK {identifier} next=64")
+            self.assertEqual(radio.exchange.call_count, 1)
+            self.assertEqual(radio.command.call_args.args, (command,))
+            for cursor in ("none next=0/0", f"{identifier} next=64/66", f"{identifier} next=65/65"):
+                radio.command.side_effect = [TimeoutError(), "upload=" + cursor]
+                with self.assertRaises(ValueError):
+                    mast_cli.bulk_window(radio, kind, identifier, 0, payload, packed=True, source_cells=65)
+
+    def test_selective_repairs_continue_only_with_progress(self):
+        payload = b"x" * 384
+        identifier = hashlib.sha256(payload).hexdigest()[:16]
+        radio = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+        radio.exchange = MagicMock()
+        radio.command = MagicMock(side_effect=[
+            *(f"MISS {identifier} {mask:016x}" for mask in (63, 31, 15, 7, 3, 1)),
+            f"ACK {identifier} next=8"])
+        self.assertEqual(mast_cli.bulk_window(radio, "lua", identifier, 0, payload, packed=True),
+                         f"ACK {identifier} next=8")
+        radio.command = MagicMock(return_value=f"MISS {identifier} 00000000000000ff")
+        with self.assertRaises(TimeoutError):
+            mast_cli.bulk_window(radio, "lua", identifier, 0, payload, packed=True)
+        self.assertEqual(radio.command.call_count, 5)
+
+        # A shrinking bitmap cannot hold the sender indefinitely either.
+        payload = b"x" * (48 * 64)
+        identifier = hashlib.sha256(payload).hexdigest()[:16]
+        radio.command = MagicMock(side_effect=[
+            f"MISS {identifier} {(1 << n) - 1:016x}" for n in range(63, 52, -1)])
+        with self.assertRaises(TimeoutError):
+            mast_cli.bulk_window(radio, "lua", identifier, 0, payload, packed=True)
+        self.assertEqual(radio.command.call_count, 10)
+
     def test_retry_delay_does_not_set_the_upload_pace(self):
         route = mast_cli.relay_path("123456")
         client = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
