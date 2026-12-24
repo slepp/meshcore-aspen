@@ -102,6 +102,10 @@ class RadioHandler(BaseHTTPRequestHandler):
         radio.posts.append((self.path, body))
         if self.path == "/admin/login":
             now = time.monotonic()
+            if radio.reboots and radio.limit_reconnect:
+                radio.limit_reconnect = False
+                self.reply("Wait before login", 429)
+                return
             if now - radio.last_login < radio.min_login_interval:
                 self.reply({"error": "Administrator login rate limit; try later"}, 429)
                 return
@@ -191,6 +195,7 @@ class Radio:
     def __init__(self):
         self.posts = []
         self.last_login = self.min_login_interval = 0
+        self.limit_reconnect = False
         self.uploads = self.reboots = 0
         self.uploaded = self.booted = False
         self.digest, self.size = "", 0
@@ -393,6 +398,13 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(self.args.receipt.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("password", self.args.receipt.read_text())
         self.assertNotIn(bytes(range(32)).hex(), self.args.receipt.read_text())
+
+    def test_rate_limited_login_after_reboot_only_retries_the_health_poll(self):
+        self.radio.limit_reconnect = True
+        maintenance.maintain(self.args)
+        self.assertFalse(self.radio.limit_reconnect)
+        self.assertTrue(self.receipt()["complete"])
+        self.assertEqual((self.radio.uploads, self.radio.reboots), (1, 1))
 
     def test_lost_upload_and_reboot_replies_are_never_replayed(self):
         self.radio.lost_upload = self.radio.lost_reboot = True

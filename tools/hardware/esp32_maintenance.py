@@ -255,6 +255,17 @@ def artifact(args):
                             "bytes": len(backup), "records": len(files)}, digest(raw), metadata
 
 
+def reconnect(connect):
+    """Let the existing boot poll wait out the radio's login interval."""
+    try:
+        return connect()
+    except ValueError as error:
+        response = error.__cause__
+        if isinstance(response, urllib.error.HTTPError) and response.code == 429:
+            raise BlockingIOError("Radio login is rate limited") from error
+        raise
+
+
 def finish(client, record, receipt, connect, deadline, interval):
     signed = record["application"]
     candidate = client
@@ -281,7 +292,7 @@ def finish(client, record, receipt, connect, deadline, interval):
         while True:
             try:
                 if candidate is None:
-                    candidate = connect()
+                    candidate = reconnect(connect)
                 status = json_request(candidate, "/admin/update")
                 if running(status, signed["sha256"], signed["size"]):
                     dashboard = json_request(candidate, "/api/status")
@@ -326,7 +337,7 @@ def finish_restart(client, record, receipt, connect, deadline, interval):
         while True:
             try:
                 if client is None:
-                    client = connect()
+                    client = reconnect(connect)
                 status = json_request(client, "/admin/update")
                 dashboard = json_request(client, "/api/status")
                 uptime = dashboard.get("uptime_ms")
