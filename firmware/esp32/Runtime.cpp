@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "Runtime.h"
 #include "AdvertChecks.h"
+#include "CheckpointTask.h"
+#include "FlushCheck.h"
 #if MESHCORE_NODE_BACKUP
 #include "NodeBackup.h"
 #include "EspNodeBackup.h"
@@ -735,7 +737,23 @@ bool runtimeFlushFailed(const char *affected) {
   return false;
 }
 bool companionPrepareFlush(bool start);
+namespace {
+CheckpointTask<FlushCheck> verification;
+FlushCheck verified;
+bool verifiedReady = false, inFlush = false;
+}
+const FlushCheck *preparedFlush() {
+  return inFlush && verifiedReady && verified.revision == ScopedFS::revision() ? &verified : nullptr;
+}
 bool runtimeFlushReady() {
+  if (verification.busy()) {
+    verification.finish(false, [](const FlushCheck &result, bool ok) {
+      if (ok) verified = result;
+      verifiedReady = ok;
+    });
+    return !verification.busy();
+  }
+  verifiedReady = false;
   // Start at most one snapshot per request. The final synchronous pass
   // covers later changes and reports any storage failure to the caller.
   static bool waiting = false;
@@ -745,9 +763,12 @@ bool runtimeFlushReady() {
   if (!commandBotService().prepareLearnedFlush(!waiting)) pending = true;
 #endif
   waiting = pending;
-  return !waiting;
+  if (waiting) return false;
+  // A failed worker allocation falls through to normal synchronous checks.
+  return !verification.start(allocateRoleStorage<FlushCheck>("state readback", bootProfile));
 }
 bool flushRuntimeState() {
+  inFlush = true;
   const uint32_t started = millis();
   flushError[0] = 0;
 #ifdef ARDUINO_ARCH_ESP32
@@ -773,6 +794,7 @@ bool flushRuntimeState() {
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
   if (!commandBotService().flushLearnedState()) { runtimeFlushFailed("bot learned contacts; inspect bot contacts"); ok = false; }
 #endif
+  inFlush = verifiedReady = false;
   if (!ok) {
     char message[160];
     snprintf(message, sizeof(message), "State save failed: %s elapsed_ms=%u", flushError,

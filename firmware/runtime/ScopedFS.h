@@ -4,9 +4,17 @@
 #include <FS.h>
 #include <FSImpl.h>
 #include <errno.h>
+#include <atomic>
 #include <memory>
 
 namespace onchip {
+
+// All scoped writers, including the checkpoint worker, invalidate any
+// outstanding readback. No live role object is shared across cores.
+inline std::atomic<uint32_t> &scopedRevision() {
+  static std::atomic<uint32_t> revision{0};
+  return revision;
+}
 
 struct ScopedIOState {
   bool failed = false;
@@ -82,6 +90,7 @@ public:
       return {};
     }
     errno = 0;
+    if (mode[0] != 'r' || strchr(mode, '+')) ++scopedRevision();
     auto f = base.open(full, mode, create);
     const int code = errno;
     // ESP32 SPIFFS can return a directory for a missing path. A scoped
@@ -106,10 +115,12 @@ public:
   }
   bool remove(const char *p) override {
     char full[96];
+    ++scopedRevision();
     return path(p, full) && base.remove(full);
   }
   bool rename(const char *a, const char *b) override {
     char from[96], to[96];
+    ++scopedRevision();
     return path(a, from) && path(b, to) && base.rename(from, to);
   }
   bool mkdir(const char *p) override {
@@ -132,6 +143,7 @@ class ScopedFS final : public fs::FS {
 public:
   ScopedFS(fs::FS &base, const char *prefix)
       : ScopedFS(base, prefix, std::make_shared<ScopedIOState>()) {}
+  static uint32_t revision() { return scopedRevision().load(); }
   void clearErrors() { state->failed = false; state->error = 0; }
   bool failed() const { return state->failed; }
   int error() const { return state->error; }

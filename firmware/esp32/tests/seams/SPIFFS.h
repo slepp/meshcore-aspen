@@ -109,7 +109,10 @@ public:
     directoryOffset = value;
     return true;
   }
-  String getNextFileName() override { return {}; }
+  String getNextFileName() override {
+    auto next = openNextFile("r");
+    return next ? String(next->path()) : String();
+  }
   String getNextFileName(bool *dir) override {
     *dir = false;
     return {};

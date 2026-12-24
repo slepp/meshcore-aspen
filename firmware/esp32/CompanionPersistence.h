@@ -8,8 +8,51 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <cstring>
 #include <algorithm>
+#include <cerrno>
 
 namespace onchip {
+// Metadata imported by an app often has no signed advert. On SPIFFS an
+// unsuccessful open can scan the entire volume twice. Index the primary
+// and backup filenames once, without trusting the contents of either file.
+// Stale positives just cost a read. A failed scan falls back to the store.
+template<unsigned Limit> class CompanionAdvertIndex {
+  uint8_t keys_[Limit][8]{};
+  unsigned count_ = 0;
+  bool complete_ = false;
+public:
+  bool mayHave(const uint8_t *key) const {
+    if (!complete_) return true;
+    for (unsigned i = 0; i < count_; ++i)
+      if (!memcmp(keys_[i], key, 8)) return true;
+    return false;
+  }
+  void note(const uint8_t *key) {
+    if (mayHave(key)) return;
+    if (count_ == Limit) { complete_ = false; return; }
+    memcpy(keys_[count_++], key, 8);
+  }
+  void scan(fs::FS &fs) {
+    auto dir = fs.open("/", "r");
+    count_ = 0;
+    complete_ = dir && dir.isDirectory();
+    while (complete_) {
+      errno = 0;
+      const auto name = dir.getNextFileName();
+      if (!name.length()) {
+        if (errno) complete_ = false;
+        break;
+      }
+      const char *path = name.c_str();
+      // Arduino can prefix an already absolute SPIFFS directory entry.
+      while (*path == '/') ++path;
+      constexpr auto length = sizeof("companion/bl/") - 1;
+      if (strncmp(path, "companion/bl/", length) && strncmp(path, "companion/bp/", length)) continue;
+      uint8_t key[8];
+      if (mesh::Utils::fromHex(key, sizeof(key), path + length)) note(key);
+    }
+  }
+};
+
 // Latest signed advert per contact, owned by the companion's dispatch loop.
 template<unsigned Limit> class CompanionAdvertCache {
   struct Entry { uint8_t key[32]{}, bytes[255]{}, size = 0; } entries_[Limit]{};

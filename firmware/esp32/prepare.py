@@ -31,7 +31,7 @@ bool companionContactAdvert(const uint8_t* hash, unsigned& cursor,
       Serial.println("Bot contact recovery unavailable: companion contact lookup failed");
       return false;
     }
-    if (!contact.id.isHashMatch(hash)) continue;
+    if (!contact.id.isHashMatch(hash) || !meshInstance->onchipHasAdvertFile(contact.id.pub_key)) continue;
     memcpy(key, contact.id.pub_key, 32);
     size = meshInstance->exportContact(contact, advert);
     return true;
@@ -252,6 +252,7 @@ def generate(upstream, target):
                                     """  void begin();
   bool onchipFlush();
   bool onchipPrepareFlush(bool start);
+  bool onchipHasAdvertFile(const uint8_t *key) const { return advert_index.mayHave(key); }
   bool onchipSavePrefs();
   bool onchipAdvertise(bool zeroHop);
   int searchChannelsByHash(const uint8_t*, mesh::GroupChannel[], int) override;
@@ -399,6 +400,9 @@ def generate(upstream, target):
                         text = replace_once(text, hook, public_time + hook)
                     text += f"""
 bool {cls}::onchipFlush() {{
+  const auto *check = onchip::preparedFlush();
+  if (check && !acl.getNumClients() && !dirty_contacts_expiry &&
+      check->records[unsigned(onchip::Role::{role.title()})].current(_prefs)) return true;
   if (!onchip::companion_persistence::prefsCurrent(*_fs, _prefs) && !_cli.savePrefs(_fs)) return false;
   if (!acl.getNumClients() && !dirty_contacts_expiry) {{
     auto saved = _fs->open("/s_contacts", "r");
@@ -476,6 +480,19 @@ bool OnchipCompanion::onchipFlush() {
   auto &fs = *_store->getPrimaryFS();
   _prefs.node_lat = sensors.node_lat;
   _prefs.node_lon = sensors.node_lon;
+  const auto *check = onchip::preparedFlush();
+  if (check && !dirty_contacts_expiry && pending_adverts.empty() &&
+      check->records[unsigned(onchip::Role::Companion)].current(_prefs)) {
+    onchip::companion_persistence::CheckedStream bytes;
+    ChannelDetails ch;
+    const uint8_t reserved[4]{};
+    for (unsigned i = 0; getChannelForSave(i, ch); ++i) {
+      bytes.write(reserved, sizeof(reserved));
+      bytes.write(reinterpret_cast<const uint8_t *>(ch.name), 32);
+      bytes.write(ch.channel.secret, 32);
+    }
+    if (check->channels.matches(bytes)) return true;
+  }
   if (!onchip::companion_persistence::prefsCurrent(fs, _prefs, true) && !savePrefsChecked())
     return onchip::companionFlushFailed("companion preferences");
   if (dirty_contacts_expiry || !pending_adverts.empty() ||
@@ -540,12 +557,15 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = replace_once(text, '#include "DataStore.h"',
                                     '#include "DataStore.h"\n#include "CompanionCheckpoint.h"')
                 text = replace_once(text, "    return _store->getBlobByKey(key, key_len, dest_buf);",
+                                    "    if (key_len == 32 && !advert_index.mayHave(key)) return 0;\n"
                                     "    return pending_adverts.get(*_store, key, key_len, dest_buf);")
                 text = replace_once(text, "    return _store->putBlobByKey(key, key_len, src_buf, len);",
                                     "    if (!pending_adverts.put(key, key_len, src_buf, len)) return false;\n"
+                                    "    advert_index.note(key);\n"
                                     "    onchipDirtyContacts(); return true;")
                 text = replace_once(text, "  unsigned long dirty_contacts_expiry;",
                                     "  unsigned long dirty_contacts_expiry;\n"
+                                    "  onchip::CompanionAdvertIndex<2 * MAX_CONTACTS> advert_index;\n"
                                     "  onchip::CompanionAdvertCache<MAX_CONTACTS> pending_adverts;\n"
                                     "  onchip::CompanionCheckpoint<MAX_CONTACTS> checkpoint;\n"
                                     """  onchip::ContactRefresh local_adverts;
@@ -566,6 +586,8 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = replace_once(text, "return getContactByIdx(idx, contact);",
                                     "return getContactByIdx(MAX_ANON_CONTACTS + idx, contact);")
             if role == "companion" and path.name == "MyMesh.cpp":
+                text = replace_once(text, "void OnchipCompanion::begin() {",
+                                    "void OnchipCompanion::begin() {\n  advert_index.scan(SPIFFS);")
                 # An app can add a contact immediately after an anonymous request.
                 # Allocate a permanent slot before clearing the temporary one.
                 text = replace_once(text, """    if (recipient) {
@@ -686,6 +708,7 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
 #include "Runtime.h"
 #include "RoleProfile.h"
 #include "ScopedFS.h"
+#include "FlushCheck.h"
 #include "CompanionPersistence.h"
 #include "CommandPolicy.h"
 #include "CompanionSessions.h"

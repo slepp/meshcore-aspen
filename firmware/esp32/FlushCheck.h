@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include "CompanionPersistence.h"
+#include "RoleProfile.h"
+#include "ScopedFS.h"
+#include <SPIFFS.h>
+
+namespace onchip {
+// A single explicit save can take hundreds of milliseconds just to read
+// unchanged files. Read them on the storage worker. Dispatch compares the
+// live settings before accepting a result, and still saves any changes.
+struct FlushCheck {
+  struct Digest {
+    uint8_t bytes[32]{};
+    size_t size = 0;
+
+    bool read(fs::FS &fs, const char *name) {
+      auto file = fs.open(name, "r");
+      if (!file || file.size() > 16384) return false;
+      size = file.size();
+      SHA256 hash;
+      uint8_t buf[256];
+      for (size_t left = size; left;) {
+        const size_t n = std::min(left, sizeof(buf));
+        if (file.read(buf, n) != n) return false;
+        hash.update(buf, n);
+        left -= n;
+      }
+      hash.finalize(bytes, sizeof(bytes));
+      return true;
+    }
+
+    bool matches(companion_persistence::CheckedStream &stream) const {
+      uint8_t actual[32];
+      stream.hash.finalize(actual, sizeof(actual));
+      return stream.written == size && !memcmp(bytes, actual, sizeof(bytes));
+    }
+  };
+
+  struct Record {
+    Digest prefs;
+    bool valid = false;
+    template<class Prefs> bool current(Prefs &live) const {
+      companion_persistence::CheckedStream stream;
+      return valid && live.saveSerial(stream) && stream.written && prefs.matches(stream);
+    }
+  } records[3];
+  Digest channels;
+  RoleProfile profile;
+  uint32_t revision = 0;
+
+  explicit FlushCheck(RoleProfile roles = {}) : profile(roles) {}
+  bool write() {
+    revision = ScopedFS::revision();
+    const char *prefix[] = {"/repeater", "/room", "/companion"};
+    for (unsigned i = 0; i < 3; ++i) {
+      if (!profile.has(static_cast<Role>(i))) continue;
+      ScopedFS fs(SPIFFS, prefix[i]);
+      auto &record = records[i];
+      if (!record.prefs.read(fs, "/prefs.json")) continue;
+      if (i != 2) {
+        auto acl = fs.open("/s_contacts", "r");
+        record.valid = acl && !acl.size();
+      } else {
+        using namespace companion_persistence;
+        record.valid = matches(fs, "/prefs.json-prev", record.prefs.size, record.prefs.bytes) &&
+                       contactsCurrent(fs, MAX_CONTACTS) &&
+                       channels.read(fs, "/channels2") &&
+                       matches(fs, "/channels2-prev", channels.size, channels.bytes);
+      }
+    }
+    return revision == ScopedFS::revision();
+  }
+};
+
+// Visible only for the synchronous part of the request that did the read.
+const FlushCheck *preparedFlush();
+} // namespace onchip

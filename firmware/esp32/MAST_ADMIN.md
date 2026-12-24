@@ -206,7 +206,11 @@ radio service and maintenance (including updates and dashboard publication).
 These peaks may come from different iterations. Each command starts its own
 new interval for all clients. Both leave telemetry counters intact.
 `save_ms` shows the last synchronous save time in milliseconds for the
-repeater, room and companion, in that order. Background writes are excluded.
+repeater, room and companion, in that order. Background writes and readback
+are excluded. Before a state save, the
+storage worker checks the saved role files. Dispatch compares the result
+with the live settings. Changes during readback or a failed check can
+require synchronous storage access.
 Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.
@@ -338,6 +342,9 @@ on-device companion's saved signed adverts when a DM arrives after restart.
 Run `bot contacts` to inspect the 16-slot contact table and the recovered and
 rejected counts. The lookup rechecks the complete public key and native advert
 signature; it does not transmit the saved advert or write another contact cache.
+The companion indexes signed advert filenames at startup so contacts
+without adverts can be skipped when their short addresses match the caller.
+If the index fills or the scan fails, lookups use storage directly.
 Recovery scans are limited to one per second and 16 matching candidates.
 
 Aspen shares a signature check across roles that receive the same signed

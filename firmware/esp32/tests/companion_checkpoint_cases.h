@@ -145,6 +145,29 @@ static void companion_checkpoint() {
   assert(saveRoleProfile({7}) && saveBotEnabled(true) && saveAutomaticAdverts(false));
   beginClocks(RoleProfile(7));
   Peer caller; caller.rtc.setCurrentTime(1791700000);
+  {
+    // No signed advert for an app-only contact. Either saved filename
+    // must still lead to normal validation, including after a role restart.
+    const auto saved = filesystem_test::files;
+    uint8_t first[8]{1}, second[8]{2}, third[8]{3}, fourth[8]{4};
+    filesystem_test::files.clear();
+    filesystem_test::files["/companion/bl/0100000000000000"] = {1};
+    filesystem_test::files["//companion/bp/0200000000000000"] = {2};
+    CompanionAdvertIndex<3> index;
+    index.scan(SPIFFS);
+    assert(index.mayHave(first) && index.mayHave(second) && !index.mayHave(third));
+    index.note(third);
+    assert(index.mayHave(third) && !index.mayHave(fourth));
+    index.note(first);
+    assert(!index.mayHave(fourth));
+    index.note(fourth);
+    assert(index.mayHave(fourth));
+    filesystem_test::failOpen = true;
+    index.scan(SPIFFS);
+    filesystem_test::failOpen = false;
+    assert(index.mayHave(third));
+    filesystem_test::files = saved;
+  }
   shared_advert_checks(caller);
   coalesce_local_adverts(caller);
   acknowledge_contact_snapshot();
@@ -308,6 +331,23 @@ static void companion_checkpoint() {
     };
     assert(companionFlush() && opened == 0);
     filesystem_test::step = nullptr;
+    // The worker verifies clean state. The final pass must not reopen
+    // contact files on dispatch or lose changes made after verification.
+    assert(flushRuntimeState());
+    assert(!runtimeFlushReady());
+    assert(runtimeFlushReady());
+    filesystem_test::failOpenPrefix = "/companion/";
+    assert(flushRuntimeState());
+    filesystem_test::failOpenPrefix.clear();
+    // An intervening file operation invalidates the earlier readback.
+    assert(!runtimeFlushReady());
+    assert(runtimeFlushReady());
+    onchip::ScopedFS companionFS(SPIFFS, "/companion");
+    assert(companionFS.remove("/contacts3"));
+    assert(flushRuntimeState());
+    assert(filesystem_test::files.at("/companion/contacts3") == metadata);
+    assert(!runtimeFlushReady());
+    assert(runtimeFlushReady());
     caller.rtc.setCurrentTime(1791700500); lastAdvert = caller.advert();
     f.mux.received(lastAdvert.data(), lastAdvert.size(), -90, 5); f.step();
     filesystem_test::step = [](const char *phase) {
