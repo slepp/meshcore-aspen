@@ -33,7 +33,8 @@ heltec-modem-build tbeam-modem-build:
 .PHONY: node-backup-test
 .PHONY: observer-config-test
 observer-config-test: prepare
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p "$(TEST_BUILD)"
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra $(TEST_FLAGS) \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -53,7 +54,8 @@ node-backup-test:
 		python3 -m unittest -v test_support.test_node_backup
 .PHONY: esp-node-backup-test
 esp-node-backup-test: prepare
-	$(PHY_MAKE) prepare $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
 		$(addprefix $(PHY_BUILD)/crypto/,$(addsuffix .o,AES128 AESCommon BlockCipher Crypto Hash SHA256 SHA512 Ed25519 Curve25519 BigNumberUtil)) \
 		$(addprefix $(PHY_BUILD)/ed/,$(addsuffix .o,add_scalar fe ge key_exchange keypair sc sha512 sign verify))
 	@mkdir -p "$(TEST_BUILD)"
@@ -90,7 +92,8 @@ cloudroom-grammar-test:
 	"$(TEST_BUILD)/cloudroom-grammar"
 .PHONY: cloudroom-preferences-test
 cloudroom-preferences-test:
-	$(PHY_MAKE) prepare $(PHY_BUILD)/Utils.o $(PHY_BUILD)/crypto/SHA256.o \
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/Utils.o $(PHY_BUILD)/crypto/SHA256.o \
 		$(PHY_BUILD)/crypto/Hash.o $(PHY_BUILD)/crypto/Crypto.o \
 		$(PHY_BUILD)/crypto/AES128.o $(PHY_BUILD)/crypto/AESCommon.o $(PHY_BUILD)/crypto/BlockCipher.o
 	@mkdir -p "$(TEST_BUILD)"
@@ -155,7 +158,8 @@ LIFECYCLE_UNITS := AES128 AESCommon BlockCipher Crypto Hash SHA256 SHA512 Ed2551
 LIFECYCLE_ED := add_scalar fe ge key_exchange keypair sc sha512 sign verify
 .PHONY: cloudroom-lifecycle-test
 cloudroom-lifecycle-test:
-	$(PHY_MAKE) prepare $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
 		$(addprefix $(PHY_BUILD)/crypto/,$(addsuffix .o,$(LIFECYCLE_UNITS))) \
 		$(addprefix $(PHY_BUILD)/ed/,$(addsuffix .o,$(LIFECYCLE_ED)))
 	@mkdir -p "$(TEST_BUILD)"
@@ -188,7 +192,8 @@ E2E_FLAGS = -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter $(TEST_FLAGS) 
 # socket. `cloudroom-e2e-agent` builds both variants (without a compile-time provider and two slots; with one and a single slot, as the private build).
 .PHONY: cloudroom-e2e-agent
 cloudroom-e2e-agent:
-	$(PHY_MAKE) prepare $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o \
 		$(addprefix $(PHY_BUILD)/crypto/,$(addsuffix .o,$(LIFECYCLE_UNITS))) \
 		$(addprefix $(PHY_BUILD)/ed/,$(addsuffix .o,$(LIFECYCLE_ED)))
 	@mkdir -p "$(TEST_BUILD)"
@@ -207,7 +212,8 @@ cloudroom-e2e-test: cloudroom-e2e-agent
 	cd $(ROOT)/services/shared-room && E2E_AGENT="$(TEST_BUILD)/cloudroom-e2e-agent" \
 		E2E_AGENT_PROVIDER="$(TEST_BUILD)/cloudroom-e2e-agent-provider" npm run test:e2e
 public-provisioning-test:
-	$(PHY_MAKE) prepare $(PHY_BUILD)/Utils.o $(PHY_BUILD)/crypto/SHA256.o \
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/Utils.o $(PHY_BUILD)/crypto/SHA256.o \
 		$(PHY_BUILD)/crypto/Hash.o $(PHY_BUILD)/crypto/Crypto.o
 	@mkdir -p "$(TEST_BUILD)"
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=$(ROOT):.:tests python3 -m unittest -v test_public_setup
@@ -328,7 +334,14 @@ test: local-test lifecycle-test clock-network-test syslog-test hostname-test
 		CXXFLAGS='-std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-reorder -ffunction-sections -fdata-sections -DKISS_MAX_TCP_CLIENTS=4 -DMESHCORE_ONCHIP=1 -DONCHIP_COMPANION_MAX_CLIENTS=2' \
 		$(DASHBOARD_BUILD)/dashboard-http
 	$(DASHBOARD_BUILD)/dashboard-http
-python-test: bot-host-runner
+GPS_TEST_UPSTREAM ?= $(UPSTREAM)
+GPS_TEST_NMEA ?= $(ROOT)/.tmp/native-test-deps/MicroNMEA/src
+python-test: bot-host-runner bot-wasm-examples
+ifeq ($(GPS_TEST_NMEA),$(ROOT)/.tmp/native-test-deps/MicroNMEA/src)
+	@test -f "$(GPS_TEST_NMEA)/MicroNMEA.cpp" || pio pkg install -g --storage-dir "$(ROOT)/.tmp/native-test-deps" \
+		-l 'stevemarple/MicroNMEA@2.0.6' --no-save
+endif
+	GPS_TEST_UPSTREAM="$(GPS_TEST_UPSTREAM)" GPS_TEST_NMEA="$(GPS_TEST_NMEA)" \
 	PYTHONDONTWRITEBYTECODE=1 BOT_HOST_RUNNER="$(BOT_HOST_RUNNER)" python3 -m unittest discover -s tests -p 'test_*.py' -v
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s $(ROOT)/tools/hardware/tests -p 'test_*.py' -v
 
@@ -337,7 +350,8 @@ local-test: cloudroom-grammar-test
 local-test: cloudroom-preferences-test
 local-test: cloudroom-lifecycle-test
 arbiter-test: prepare
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	$(PHY_BUILD)/combined
 	@mkdir -p $(TEST_BUILD)
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-reorder $(TEST_FLAGS) \
@@ -357,7 +371,8 @@ arbiter-test: prepare
 	$(TEST_BUILD)/behaviour
 
 mast-phy-test: prepare
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(TEST_BUILD)
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-reorder $(TEST_FLAGS) \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -441,7 +456,8 @@ runtime-config-admin-test:
 		TEST_FLAGS='$(TEST_FLAGS) -DMESHCORE_MAST_ADMIN=1 -DMESHCORE_MAST_WEB_TEST=1 -DONCHIP_RUNTIME_CONFIG_ADMIN_TEST=1'
 # Role allocation counts exclude KISS; kiss-psram-test checks its payload storage.
 lifecycle-test: prepare $(if $(BOT_INTEGRATION),bot-lua) $(if $(ADMIN_INTEGRATION),$(if $(or $(ADAPTIVE_ADMIN_ONLY),$(ADMIN_CLI_CORE_ONLY),$(AUTOMATIC_ADVERTS_ONLY)),,$(if $(filter 1,$(ONCHIP_BOT_WASM)),bot-wasm-examples)))
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(TEST_BUILD)
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/rf_vector.py $(TEST_BUILD)/python-signer.bin
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/rf_vector.py query $(TEST_BUILD)/python-query.bin
@@ -499,7 +515,8 @@ observer-public-test:
 
 .PHONY: observer-wire-test
 observer-wire-test:
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(TEST_BUILD)/observer-wire
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -537,7 +554,8 @@ telemetry-endpoint-test: telemetry-test
 
 .PHONY: telemetry-https-test telemetry-deployment-test
 telemetry-https-test: prepare bot-prepare-phy
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(TEST_BUILD)
 	$(CXX) $(BOT_FLAGS) -DONCHIP_BOT_HTTPS=1 \
 		-I. -Itests/seams -I$(ROOT)/test_support/phy_parity/seams \
