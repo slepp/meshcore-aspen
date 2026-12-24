@@ -72,7 +72,7 @@ int main() {
   assert(endsWith(command("status"), "; saved changes apply after reboot"));
   command("uri mqtt://replacement:11883");
   command("format 1");
-  command("iata YEG");
+  command("iata YYZ");
   command("name Saved Aspen observer");
   command("password clear");
   append("password", std::string(256, 'p'));
@@ -93,7 +93,7 @@ int main() {
   {
     // Widest cleartext status: 4096-byte CA, IATA and basic auth must keep the reboot guidance.
     const std::string status = command("status");
-    assert(status.find("iata=YEG auth=basic ca-bytes=4096 warning=credentials-sent-unencrypted") != std::string::npos);
+    assert(status.find("iata=YYZ auth=basic ca-bytes=4096 warning=credentials-sent-unencrypted") != std::string::npos);
     assert(endsWith(status, "; saved changes apply after reboot"));
   }
   assert(filesystem_test::files.size() == 2);

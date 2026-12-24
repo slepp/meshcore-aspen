@@ -194,29 +194,29 @@ assert.equal(element('events').children[0].children[6].children.at(-1).open, tru
 const meshContacts = {
   capacity: 32, total: 3, truncated: false,
   items: [
-    {public_key: 'd11122' + '00'.repeat(29), name: 'D1', type: 2},
-    {public_key: 'd13344' + '00'.repeat(29), name: 'D4 <script>', type: 2},
+    {public_key: 'd11122' + '00'.repeat(29), name: 'Hill', type: 2},
+    {public_key: 'd13344' + '00'.repeat(29), name: 'Mill <script>', type: 2},
     {public_key: 'bb5566' + '00'.repeat(29), name: 'Ridge', type: 1},
   ],
 };
 const radios = call('knownIdentities', {contacts: meshContacts});
 assert.equal(call('prefixLabel', 'd1', radios), 'd1 [2 matches]');
-assert.equal(call('prefixLabel', 'd111', radios), 'd111 (D1)');
-assert.equal(call('prefixLabel', 'd13344', radios), 'd13344 (D4 <script>)');
+assert.equal(call('prefixLabel', 'd111', radios), 'd111 (Hill)');
+assert.equal(call('prefixLabel', 'd13344', radios), 'd13344 (Mill <script>)');
 assert.equal(decode('0a82d11122d13344bbd10000', undefined, radios),
-  'Private text / Direct / v0 / encrypted\nRoute 2 × 3 B: d11122 (D1) → d13344 (D4 <script>)\nsrc d1 [2 matches] → dst bb (Ridge)');
+  'Private text / Direct / v0 / encrypted\nRoute 2 × 3 B: d11122 (Hill) → d13344 (Mill <script>)\nsrc d1 [2 matches] → dst bb (Ridge)');
 const withRole = call('knownIdentities', {contacts: meshContacts,
   roles: [{public_key: meshContacts.items[0].public_key, name: 'Old role name'}]});
-assert.equal(call('prefixLabel', 'd11122', withRole), 'd11122 (D1)');
+assert.equal(call('prefixLabel', 'd11122', withRole), 'd11122 (Hill)');
 for (const contactData of [
   {...meshContacts, total: 35, truncated: true},
   {...meshContacts, total: 4},
   {...meshContacts, items: [meshContacts.items[0], null, meshContacts.items[2]]},
 ]) {
   const partial = call('knownIdentities', {contacts: contactData});
-  assert.equal(call('prefixLabel', 'd111', partial), 'd111 (D1?)');
+  assert.equal(call('prefixLabel', 'd111', partial), 'd111 (Hill?)');
   assert.equal(call('prefixLabel', meshContacts.items[0].public_key, partial),
-    meshContacts.items[0].public_key + ' (D1)', 'full key does not need a candidate marker');
+    meshContacts.items[0].public_key + ' (Hill)', 'full key does not need a candidate marker');
 }
 const tooMany = call('knownIdentities', {contacts: {...meshContacts, total: 100, truncated: true}});
 assert.equal(call('prefixLabel', 'd1', tooMany), 'd1 [2 matches]');
@@ -275,18 +275,18 @@ assert.deepEqual(byteCode.children.map(c => c.className || ''), [
 snapshot.contacts = meshContacts;
 snapshot.history.events = [{...snapshot.history.events[0], preview_hex: '0a82d11122d13344bbd10000', length: 12}];
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /D4 <script>/);
+assert.match(element('events').children[0].children[6].textContent, /Mill <script>/);
 assert.match(element('contact-detail').textContent, /3 of 3/);
 const contactRow = element('events').children[0];
 snapshot.uptime_ms += 500;
 call('renderEvents', snapshot);
 assert.equal(element('events').children[0], contactRow);
-snapshot.contacts.items[0].name = 'Renamed D1';
+snapshot.contacts.items[0].name = 'Renamed Hill';
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /Renamed D1/);
+assert.match(element('events').children[0].children[6].textContent, /Renamed Hill/);
 snapshot.contacts = {...meshContacts, total: 35, truncated: true};
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /Renamed D1\?/);
+assert.match(element('events').children[0].children[6].textContent, /Renamed Hill\?/);
 assert.equal(element('contact-detail').textContent, 'Companion contacts: 3 of 35 (incomplete).');
 delete snapshot.contacts;
 call('renderEvents', snapshot);

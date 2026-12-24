@@ -160,11 +160,11 @@ python3 -B tools/admin.py \
 In an authenticated private DM from a trusted owner:
 
 ```text
-!rcmd d1,d2,d4,d7,ridge ver
+!rcmd hill,lake,mill,park,ridge ver
 !rcmd all get txdelay
-!rcmd d1,d2 neighbors
-!rcmd d1,d2 gps
-!rcmd-write d1,d2 set flood.max 4
+!rcmd hill,lake neighbors
+!rcmd hill,lake gps
+!rcmd-write hill,lake set flood.max 4
 ```
 
 Select configured aliases or group names, separated by commas; case does not
@@ -201,8 +201,8 @@ nodes you operate or `north` for one site. Define groups on the monitor's
 authenticated management connection:
 
 ```text
-bot repeaters group all d1,d2,d4,d7,ridge
-bot repeaters group north d1,ridge
+bot repeaters group all hill,lake,mill,park,ridge
+bot repeaters group north hill,ridge
 bot repeaters groups
 bot repeaters group all
 bot repeaters group north -

@@ -78,7 +78,7 @@ func TestReflectorSchemaPrivacyRFAndRawConsistency(t *testing.T) {
 	if _, _, err := validateReflection(cfg, base+"/packets", raw); err == nil {
 		t.Fatal("local modem reflection reached the public feed")
 	}
-	for _, topic := range []string{base + "/roles/bot", strings.Replace(base, "/YYC/", "/YEG/", 1) + "/packets"} {
+	for _, topic := range []string{base + "/roles/bot", strings.Replace(base, "/YYC/", "/YYZ/", 1) + "/packets"} {
 		if _, _, err := validateReflection(cfg, topic, packet); err == nil {
 			t.Fatalf("accepted internal/wrong topic %s", topic)
 		}

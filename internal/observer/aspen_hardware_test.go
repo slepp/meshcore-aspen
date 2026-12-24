@@ -65,7 +65,7 @@ func (h *aspenReceiver) OnACLCheck(cl *mqtt.Client, topic string, write bool) bo
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	key, err := verifyAuthToken(string(cl.Properties.Username), h.tokens[cl.ID], aspenValidatorAudience, time.Now())
-	prefix := "meshcore/YEG/" + key
+	prefix := "meshcore/YYZ/" + key
 	return err == nil && key == h.public && write &&
 		(topic == prefix+"/packets" || topic == prefix+"/status")
 }

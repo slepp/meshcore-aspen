@@ -223,8 +223,8 @@ try {
   }
   for(const command of ['bot https','bot https  status','password','password help','wifi status','role channel bot 0','key bot pending',
     'stats','stats sensors','stats  memory','stats observer','stats companion','get stats','help stats',
-    'bot repeaters','bot repeaters status d1','bot repeaters timing d1','bot repeaters route d1',
-    'bot repeaters config d1','bot repeaters storage','bot repeaters help','cloudroom status','cloudroom error',
+    'bot repeaters','bot repeaters status hill','bot repeaters timing hill','bot repeaters route hill',
+    'bot repeaters config hill','bot repeaters storage','bot repeaters help','cloudroom status','cloudroom error',
     'cloudroom list','cloudroom list 2']) {
     const sent=requests.length, confirms=await evaluate('window.__confirms.length');
     await evaluate(`document.getElementById('command').value=${JSON.stringify(command)};document.getElementById('command-form').requestSubmit()`);
