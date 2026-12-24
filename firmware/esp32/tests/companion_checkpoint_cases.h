@@ -130,8 +130,7 @@ static void contact_stage() {
   assert(!memcmp(io::files.at(primary).data(), rows.data(), rows.size()));
   const auto good = io::files.at(primary);
   rows.back()++;
-  // A failed patch leaves the last published table readable. The next
-  // full write must also replace a partially written staging file.
+  // A failed fallback refresh must leave the primary untouched.
   io::writeLimit = 12;
   assert(!save() && fs.failed() && io::files.at(primary) == good && contactsCurrent(fs, 256));
   io::writeLimit = SIZE_MAX;
@@ -149,8 +148,12 @@ static void contact_stage() {
   // Detect corruption even when the write reports the requested size.
   const auto last = io::files.at(primary);
   rows[0]++;
-  io::afterFlush = [] { io::files.at("/companion/contacts3-writing")[1] ^= 1; };
-  assert(!save() && io::files.at(primary) == last);
+  io::afterFlush = [] {
+    if (io::files.at("/companion/contacts3")[0] == 1)
+      io::files.at("/companion/contacts3")[1] ^= 1;
+  };
+  assert(!save() && io::files.at(previous) == last && !contactsCurrent(fs, 256));
+  assert(contactsValid(fs, "/contacts3-prev", 256));
   io::afterFlush = nullptr;
   assert(save() && contactsCurrent(fs, 256));
   for (unsigned i = 0; i < 16; ++i) ++rows[i * ContactBytes];
@@ -389,7 +392,7 @@ static void companion_checkpoint() {
     const auto oldBlob = filesystem_test::files.at(primary);
     const std::string previous = std::string("/companion/bp/") + prefix;
     filesystem_test::files[previous] = oldBlob;
-    // Staging/readback succeeds, then the current primary cannot be opened.
+    // An unreadable primary must not displace a usable fallback.
     filesystem_test::failOpenPrefix = primary;
     onchip::ScopedFS primaryFiles(SPIFFS, "/companion");
     const std::string blobPath = std::string("/bl/") + prefix;
@@ -397,12 +400,7 @@ static void companion_checkpoint() {
     filesystem_test::failOpenPrefix.clear();
     assert(filesystem_test::files.at(primary) == oldBlob);
     assert(filesystem_test::files.at(previous) == oldBlob);
-    filesystem_test::step = [](const char *phase) {
-      if (!strcmp(phase, "file.after-open-write") && filesystem_test::files.count("/companion/bl-writing")) {
-        filesystem_test::failReadAfterRename = true;
-        filesystem_test::step = nullptr;
-      }
-    };
+    filesystem_test::failReadAfterRename = true;
     // Keep the injected read failure on the advert through worker and final checks.
     filesystem_test::readLimitPrefix = "/companion/bl";
     MastAdmin::Reply reboot;

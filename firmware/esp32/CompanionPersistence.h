@@ -145,6 +145,21 @@ inline bool contactsCurrent(fs::FS &fs, unsigned limit) {
   // Load legacy records after a downgrade, then add the digest on the next flush.
   return contactsStatus(fs, "/contacts3", limit, true) == Status::Valid;
 }
+inline bool validAdvert(const uint8_t *bytes, uint8_t length) {
+  if (length < 100) return false;
+  mesh::Packet packet{};
+  if (!packet.readFrom(bytes, length) || packet.getRawLength() != length ||
+      packet.getPayloadVer() != PAYLOAD_VER_1 || packet.getPayloadType() != PAYLOAD_TYPE_ADVERT ||
+      packet.payload_len < 100 || packet.payload_len > 100 + MAX_ADVERT_DATA_SIZE) return false;
+  const size_t dataSize = packet.payload_len - 100;
+  uint8_t message[36 + MAX_ADVERT_DATA_SIZE]{};
+  memcpy(message, packet.payload, 36); memcpy(message + 36, packet.payload + 100, dataSize);
+  mesh::Identity identity(packet.payload);
+  AdvertDataParser advert(packet.payload + 100, dataSize);
+  if (!identity.verify(packet.payload + 36, message, 36 + dataSize) ||
+      !advert.isValid() || !advert.hasName()) return false;
+  return true;
+}
 inline Status blobStatus(fs::FS &fs, const char *path, uint8_t *bytes, uint8_t &size) {
   size = 0;
   auto file = fs.open(path, "r");
@@ -152,17 +167,7 @@ inline Status blobStatus(fs::FS &fs, const char *path, uint8_t *bytes, uint8_t &
   if (file.size() < 100 || file.size() > 255) return Status::Invalid;
   const uint8_t length = file.size();
   if (file.read(bytes, length) != length) return Status::Unreadable;
-  mesh::Packet packet{};
-  if (!packet.readFrom(bytes, length) || packet.getRawLength() != length ||
-      packet.getPayloadVer() != PAYLOAD_VER_1 || packet.getPayloadType() != PAYLOAD_TYPE_ADVERT ||
-      packet.payload_len < 100 || packet.payload_len > 100 + MAX_ADVERT_DATA_SIZE) return Status::Invalid;
-  const size_t dataSize = packet.payload_len - 100;
-  uint8_t message[36 + MAX_ADVERT_DATA_SIZE]{};
-  memcpy(message, packet.payload, 36); memcpy(message + 36, packet.payload + 100, dataSize);
-  mesh::Identity identity(packet.payload);
-  AdvertDataParser advert(packet.payload + 100, dataSize);
-  if (!identity.verify(packet.payload + 36, message, 36 + dataSize) ||
-      !advert.isValid() || !advert.hasName()) return Status::Invalid;
+  if (!validAdvert(bytes, length)) return Status::Invalid;
   size = length;
   return Status::Valid;
 }
@@ -297,24 +302,32 @@ inline uint8_t blobGet(fs::FS &fs, const char *path, uint8_t *bytes) {
   return blobRead(fs, previous, bytes);
 }
 inline bool blobPut(fs::FS &fs, const char *path, const uint8_t *bytes, uint8_t size) {
-  constexpr const char *stage = "/bl-writing";
-  auto file = fs.open(stage, "w");
-  bool ok = file && file.write(bytes, size) == size;
-  if (file) { file.flush(); file.close(); }
-  uint8_t check[255];
-  if (ok) ok = publish(fs, stage, path, [&](const char *name) {
-    uint8_t length;
-    const Status status = blobStatus(fs, name, check, length);
-    if (status == Status::Valid && !strcmp(name, stage) &&
-        (length != size || memcmp(bytes, check, size))) return Status::Invalid;
-    return status;
-  });
-  if (!ok) fs.remove(stage);
-  else {
-    char previous[72]; previousPath(path, previous);
+  if (!validAdvert(bytes, size)) return false;
+  uint8_t check[255], length;
+  char previous[72]; previousPath(path, previous);
+  const Status status = blobStatus(fs, path, check, length);
+  if (status == Status::Unreadable && fs.exists(path)) return false;
+  const bool rotate = status == Status::Valid;
+  if (rotate) {
+    if (length == size && !memcmp(bytes, check, size))
+      return !fs.exists(previous) || fs.remove(previous);
+    // Readers already fall back to the signed copy at /bp/ if the primary
+    // is absent or incomplete. Keep it until the replacement reads back.
     if (fs.exists(previous) && !fs.remove(previous)) return false;
+    if (!fs.rename(path, previous)) return false;
   }
-  return ok;
+  auto file = fs.open(path, "w");
+  const bool written = file && file.write(bytes, size) == size;
+  if (file) { file.flush(); file.close(); }
+  if (!written) {
+    if (rotate) {
+      if (fs.exists(path) && !fs.remove(path)) return false;
+      fs.rename(previous, path);
+    }
+    return false;
+  }
+  if (blobRead(fs, path, check) != size || memcmp(bytes, check, size)) return false;
+  return (!rotate && !fs.exists(previous)) || fs.remove(previous);
 }
 inline void blobDelete(fs::FS &fs, const char *path) {
   fs.remove(path);
