@@ -64,13 +64,14 @@ public:
 namespace companion_persistence {
 constexpr size_t ContactBytes = 152;
 enum class Status { Valid, Invalid, Unreadable };
-inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit) {
+inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit, bool requireDigest = false) {
   auto file = fs.open(path, "r");
   if (!file) return Status::Unreadable;
   if (file.size() > limit * ContactBytes + 32) return Status::Invalid;
   const size_t size = file.size();
   // Older applications may rewrite legacy records or clear all contacts after rollback.
   const bool legacy = size % ContactBytes == 0;
+  if (legacy && (requireDigest || !strcmp(path, "/contacts3-writing"))) return Status::Invalid;
   if (!legacy && size % ContactBytes != 32) return Status::Invalid;
   SHA256 hash; uint8_t buffer[128], expected[32], actual[32];
   size_t remaining = legacy ? size : size - 32;
@@ -79,13 +80,17 @@ inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit) {
     if (file.read(buffer, count) != count) return Status::Unreadable;
     hash.update(buffer, count); remaining -= count;
   }
-  if (legacy) return strcmp(path, "/contacts3-writing") ? Status::Valid : Status::Invalid;
+  if (legacy) return Status::Valid;
   if (file.read(expected, 32) != 32) return Status::Unreadable;
   hash.finalize(actual, 32);
   return !memcmp(actual, expected, 32) ? Status::Valid : Status::Invalid;
 }
 inline bool contactsValid(fs::FS &fs, const char *path, unsigned limit) {
   return contactsStatus(fs, path, limit) == Status::Valid;
+}
+inline bool contactsCurrent(fs::FS &fs, unsigned limit) {
+  // Load legacy records after a downgrade, then add the digest on the next flush.
+  return contactsStatus(fs, "/contacts3", limit, true) == Status::Valid;
 }
 inline Status blobStatus(fs::FS &fs, const char *path, uint8_t *bytes, uint8_t &size) {
   size = 0;

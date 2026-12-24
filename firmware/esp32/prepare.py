@@ -479,7 +479,7 @@ bool OnchipCompanion::onchipFlush() {
   if (!onchip::companion_persistence::prefsCurrent(fs, _prefs, true) && !savePrefsChecked())
     return onchip::companionFlushFailed("companion preferences");
   if (dirty_contacts_expiry || !pending_adverts.empty() ||
-      !onchip::companion_persistence::contactsValid(fs, "/contacts3", MAX_CONTACTS)) {
+      !onchip::companion_persistence::contactsCurrent(fs, MAX_CONTACTS)) {
     if (!pending_adverts.flush(*_store)) return onchip::companionFlushFailed("companion advert blob");
     if (!_store->saveContacts(this, save_filter)) return onchip::companionFlushFailed("companion contact metadata");
   }
