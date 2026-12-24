@@ -21,7 +21,7 @@
    state = STATE_IDLE;   // need another startReceive()
 --- a/src/helpers/radiolib/SX126xReset.h
 +++ b/src/helpers/radiolib/SX126xReset.h
-@@ -1,36 +1,25 @@
+@@ -1,36 +1,38 @@
  #pragma once
  
  #include <RadioLib.h>
@@ -54,7 +54,20 @@
 -#endif
 -  // always reapply: the gain may have been changed at runtime even when no build default is set
 -  radio->setRxBoostedGainMode(rx_boost_gain);
++#ifdef ARDUINO_ARCH_ESP32
++  // A one-tick FreeRTOS delay can return before the SX126x finishes
++  // entering warm sleep. An early wake then stalls SPI for a second.
++  int16_t status = radio->sleep(true);
++  if (status == RADIOLIB_ERR_NONE) {
++    delayMicroseconds(600);
++    status = radio->standby(RADIOLIB_SX126X_STANDBY_RC, true);
++  }
++  if (status == RADIOLIB_ERR_NONE) status = radio->calibrate(RADIOLIB_SX126X_CALIBRATE_ALL);
++  if (status == RADIOLIB_ERR_NONE) status = radio->calibrateImage(radio->freqMHz);
++  if (status == RADIOLIB_ERR_NONE && radio->dio2RfSwitch) status = radio->setDio2AsRfSwitch(true);
++#else
 +  int16_t status = radio->resetAGC();
++#endif
 +  // Always reapply: the gain may have been changed at runtime even without a build default.
 +  if (status == RADIOLIB_ERR_NONE)
 +    status = radio->setRxBoostedGainMode(rx_boost_gain);
