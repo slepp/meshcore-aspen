@@ -23,7 +23,7 @@ public:
   struct Reply {
     char text[TextLimit + 1]{};
     uint32_t ticket = 0, block = 0;
-    bool packetBlock = false;
+    bool packetBlock = false, spaceBlock = false;
   };
   struct WifiCredentials {
     char ssid[33]{}, password[65]{};
@@ -107,6 +107,13 @@ private:
   bool aclReady_ = false;
   bool ready_ = false;
   MastSource source_;
+  struct Space {
+    size_t total = 0, used = 0;
+    bool write();
+  } space_;
+  CheckpointTask<Space> spaceReader_;
+  uint32_t spaceSequence_ = 0;
+  void finishSpace(bool wait);
   WifiKissMultiplexer *mux_ = nullptr;
   Management *management_ = nullptr;
   ProfileJournal *journal_ = nullptr;

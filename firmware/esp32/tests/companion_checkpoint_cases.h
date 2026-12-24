@@ -552,6 +552,20 @@ static void companion_checkpoint() {
     onchip::CompanionAdvertCache<1> batch;
     assert(batch.put(caller.self_id.pub_key, 32, lastAdvert.data(), lastAdvert.size()));
     auto &admin = f.management.admin();
+    MastAdmin::Reply webSpace, radioSpace;
+    admin.execute("storage status", webSpace, 0, MastAdmin::Transport::AuthenticatedWeb);
+    admin.execute("storage status", radioSpace, 0, MastAdmin::Transport::NativeEncrypted);
+    assert(webSpace.spaceBlock && webSpace.block && webSpace.block == radioSpace.block);
+    strcpy(radioSpace.text, "af|");
+    assert(admin.pollBlock(radioSpace) && !radioSpace.block);
+    assert(admin.pollBlock(webSpace) && !webSpace.block);
+    assert(std::string(webSpace.text).find("Filesystem used=") == 0);
+    assert(std::string(radioSpace.text) == "af|" + std::string(webSpace.text));
+    admin.execute("storage status", webSpace);
+    auto abandoned = webSpace.block;
+    admin.loop();
+    admin.execute("storage status", webSpace);
+    assert(webSpace.block && webSpace.block != abandoned && admin.pollBlock(webSpace));
     const auto timedRequest = [&](const char *cmd) {
       MastAdmin::Reply reply;
       admin.execute(cmd, reply);

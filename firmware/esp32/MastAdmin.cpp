@@ -1309,6 +1309,7 @@ MastAdmin *MastAdmin::service() { return activeAdmin; }
 void MastAdmin::stop() {
   if (activeAdmin == this) activeAdmin = nullptr;
   finishTimestamp(true);
+  finishSpace(true);
   timestampTicket_ = 0;
   timestampClaimed_ = false;
   source_.stop();
@@ -1743,9 +1744,31 @@ void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8
   if (window) window->block.clear();
 }
 
+bool MastAdmin::Space::write() {
+  total = SPIFFS.totalBytes();
+  used = SPIFFS.usedBytes();
+  return total && used <= total;
+}
+void MastAdmin::finishSpace(bool wait) {
+  spaceReader_.finish(wait, [&](const Space &result, bool ok) {
+    space_ = ok ? result : Space{};
+  });
+}
 bool MastAdmin::pollBlock(Reply &reply) {
   // The native transport has already prepended its correlation tag.
   const size_t prefix = strlen(reply.text);
+  if (reply.spaceBlock) {
+    finishSpace(false);
+    if (reply.block == spaceSequence_ && spaceReader_.busy()) return false;
+    if (space_.total)
+      snprintf(reply.text + prefix, sizeof(reply.text) - prefix, "Filesystem used=%u total=%u free=%u bytes",
+               unsigned(space_.used), unsigned(space_.total), unsigned(space_.total - space_.used));
+    else
+      snprintf(reply.text + prefix, sizeof(reply.text) - prefix, "Error: filesystem space unavailable");
+    reply.block = 0;
+    reply.spaceBlock = false;
+    return true;
+  }
 #if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT
   if (reply.packetBlock) {
     if (!pollPacketBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
@@ -2250,9 +2273,17 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
   } else if (!strcmp(command, "state save")) {
     if (reserve(Effect::Save, reply)) strcpy(reply.text, "Saving state; use job for the result");
   } else if (!strcmp(command, "storage status")) {
-    const size_t total = SPIFFS.totalBytes(), used = SPIFFS.usedBytes();
-    snprintf(reply.text, sizeof(reply.text), "Filesystem used=%u total=%u free=%u bytes",
-             unsigned(used), unsigned(total), unsigned(used <= total ? total - used : 0));
+    // Even a space query takes the SPIFFS lock behind a large write.
+    // Share one in-flight query across radio and web callers.
+    if (!spaceReader_.busy()) {
+      if (!spaceReader_.start(allocateRoleStorage<Space>("filesystem space"))) {
+        strcpy(reply.text, "Error: filesystem reader unavailable");
+        return;
+      }
+      if (!++spaceSequence_) ++spaceSequence_;
+    }
+    reply.spaceBlock = true;
+    reply.block = spaceSequence_;
   } else if (!strcmp(command, "storage check")) {
     if (invokingBotJob || (transport != Transport::AuthenticatedWeb &&
         !(transport == Transport::NativeEncrypted && management_->authenticatedNativeSender(nativeSender)))) {
@@ -2605,6 +2636,8 @@ void MastAdmin::serviceScheduledRestart() {
 #endif
 }
 void MastAdmin::loop() {
+  // Release the snapshot even if the caller has disconnected.
+  finishSpace(false);
   // A cancelled bot job or disconnected radio must not hold the writer.
   finishTimestamp(false);
 #if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
