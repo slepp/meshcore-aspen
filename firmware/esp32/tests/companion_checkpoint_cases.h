@@ -423,6 +423,10 @@ static void companion_checkpoint() {
       return f.action("job");
     };
     assert(timedRequest("state save") == "State saved");
+    const auto timing = f.action("stats save");
+    assert(timing.find("save_ms total=15000 ") == 0);
+    assert(timing.find("verify=15000 final=0 count=0") != std::string::npos);
+    assert(f.action("stats save") == timing);
     writer.ok = false;
     assert(timedRequest("state save").find("Error: effect timed out") == 0);
     writer.ok = true;

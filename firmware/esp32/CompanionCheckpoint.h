@@ -9,6 +9,9 @@
 #include "companion/DataStore.h"
 
 namespace onchip {
+// Dispatch collects these durations when it takes the completed snapshot.
+void recordContactSave(uint32_t adverts, uint32_t table, uint32_t count);
+
 // The worker gets its own filesystem error state and a copy of the public
 // contact records. It never reads the live companion's tables or queues.
 template<unsigned Limit> class CompanionCheckpoint {
@@ -17,6 +20,7 @@ template<unsigned Limit> class CompanionCheckpoint {
     Adverts adverts;
     ContactInfo contacts[Limit];
     unsigned count = 0;
+    uint32_t advertsMs = 0, tableMs = 0, saved = 0;
     bool getContactForSave(uint32_t index, ContactInfo &contact) override {
       if (index >= count) return false;
       contact = contacts[index];
@@ -28,7 +32,16 @@ template<unsigned Limit> class CompanionCheckpoint {
     bool write() {
       ScopedFS fs(SPIFFS, "/companion");
       DataStore store(fs, companionClock());
-      return adverts.writeTo(store) && store.saveContacts(this) && !fs.failed();
+      const uint32_t before = checkpointAdvertsWritten().load();
+      const uint32_t started = millis();
+      const bool ok = adverts.writeTo(store);
+      const uint32_t written = millis();
+      advertsMs = written - started;
+      saved = checkpointAdvertsWritten().load() - before;
+      if (!ok) return false;
+      const bool committed = store.saveContacts(this);
+      tableMs = millis() - written;
+      return committed && !fs.failed();
     }
   };
   CheckpointTask<Snapshot> writer_;
@@ -37,6 +50,7 @@ template<unsigned Limit> class CompanionCheckpoint {
 public:
   void finish(Adverts &pending, unsigned long &deadline, bool wait) {
     writer_.finish(wait, [&](const Snapshot &snapshot, bool ok) {
+      recordContactSave(snapshot.advertsMs, snapshot.tableMs, snapshot.saved);
       if (ok) pending.acknowledge(snapshot.adverts);
       else {
         catchUp_ = false;

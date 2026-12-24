@@ -203,6 +203,14 @@ microseconds, remaining diagnostics stack low-water in bytes and whether the
 queue uses PSRAM. These measurements reset at reboot. Run `stats loop`
 before and after an upload to measure the intervening loop count, peak
 duration, maximum gap and counts of gaps of at least 10 ms and 50 ms.
+After `job` reports `State saved`, run `stats save` for the elapsed milliseconds
+of the last explicit save. `total` includes time waiting for storage. `adverts`
+and `table` measure the companion worker’s signed advert and contact table
+writes, including verification. `count` is the number of adverts written.
+`bot` and `verify` measure time waiting for learned contacts and role file
+checks. `final` measures the synchronous pass on the radio loop. A write
+that was already running can start before the measured interval.
+
 Use `stats work` to locate slow work. It reports peak microseconds for
 input and WiFi, management and clocks, native roles, shared rooms, the bot,
 radio service and maintenance (including updates and dashboard publication).

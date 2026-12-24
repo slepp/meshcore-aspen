@@ -62,6 +62,20 @@ static uint32_t loopPeakUs = 0, loopGapPeakUs = 0, previousLoopStart = 0;
 static uint32_t slowLoops, stalledLoops, stepPeak[unsigned(DispatchStep::Count)];
 static uint32_t saveMs[3];
 #endif
+// Only dispatch updates or reports a sample. Background saves can already
+// be in progress when an explicit flush starts.
+struct SaveTimes {
+  uint32_t total = 0, adverts = 0, table = 0, bot = 0, verify = 0, finalMs = 0, count = 0;
+};
+static SaveTimes saving, lastSave;
+static uint32_t saveStarted, botStarted, verifyStarted;
+static bool timingSave;
+void recordContactSave(uint32_t adverts, uint32_t table, uint32_t count) {
+  if (!timingSave) return;
+  saving.adverts += adverts;
+  saving.table += table;
+  saving.count += count;
+}
 static Observer observer;
 static Management management;
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
@@ -384,6 +398,10 @@ bool diagnosticsCommand(const char *command, char *reply, size_t capacity) {
   if (!strcmp(command, "get diagnostics")) {
     snprintf(reply, capacity, "Diagnostics completed=%u dropped=%u USB-dropped=%u; since boot",
              completedDiagnostics.load(), droppedDiagnostics.load(), usbDropped.load());
+  } else if (!strcmp(command, "stats save")) {
+    snprintf(reply, capacity, "save_ms total=%u adverts=%u table=%u bot=%u verify=%u final=%u count=%u",
+             lastSave.total, lastSave.adverts, lastSave.table, lastSave.bot,
+             lastSave.verify, lastSave.finalMs, lastSave.count);
 #ifdef ARDUINO_ARCH_ESP32
   } else if (!strcmp(command, "stats loop")) {
     snprintf(reply, capacity, "since_read loops=%u peak_us=%u gap_us=%u gaps_ge_10ms=%u gaps_ge_50ms=%u",
@@ -748,6 +766,7 @@ const FlushCheck *preparedFlush() {
 bool runtimeFlushReady() {
   if (verification.busy()) {
     verification.finish(false, [](const FlushCheck &result, bool ok) {
+      saving.verify = millis() - verifyStarted;
       if (ok) verified = result;
       verifiedReady = ok;
     });
@@ -757,16 +776,24 @@ bool runtimeFlushReady() {
   // The same advert updates both contact tables. Snapshot the smaller
   // bot table last so it includes refreshes during a long companion save.
   static bool waitingForCompanion = false, waitingForBot = false;
+  if (!waitingForCompanion && !waitingForBot) {
+    saving = {};
+    saveStarted = millis();
+    timingSave = true;
+  }
   if (!waitingForBot) {
     waitingForCompanion = bootProfile.has(Role::Companion) &&
                           rolePhase(Role::Companion) == RolePhase::Running &&
                           !companionPrepareFlush(!waitingForCompanion);
     if (waitingForCompanion) return false;
+    botStarted = millis();
   }
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
   waitingForBot = !commandBotService().prepareLearnedFlush(!waitingForBot);
   if (waitingForBot) return false;
 #endif
+  verifyStarted = millis();
+  saving.bot = verifyStarted - botStarted;
   // A failed worker allocation falls through to normal synchronous checks.
   return !verification.start(allocateRoleStorage<FlushCheck>("state readback", bootProfile));
 }
@@ -798,6 +825,11 @@ bool flushRuntimeState() {
   if (!commandBotService().flushLearnedState()) { runtimeFlushFailed("bot learned contacts; inspect bot contacts"); ok = false; }
 #endif
   inFlush = verifiedReady = false;
+  const uint32_t finished = millis();
+  lastSave = timingSave ? saving : SaveTimes{};
+  lastSave.finalMs = finished - started;
+  lastSave.total = timingSave ? finished - saveStarted : lastSave.finalMs;
+  timingSave = false;
   if (!ok) {
     char message[160];
     snprintf(message, sizeof(message), "State save failed: %s elapsed_ms=%u", flushError,
