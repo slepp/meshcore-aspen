@@ -4,7 +4,7 @@
 
 --management-only --keep-peer uses the stock companion and native encrypted CLI
 to exercise the mast management identity without WiFi. It changes saved power,
-reboots, follows a temporary SF8 profile and its automatic return, then restores
+reboots, follows a temporary spreading factor and its automatic return, then restores
 WiFi and the lab PHY. Credential-bearing CLI scripts/output stay in memory.
 """
 import argparse
@@ -19,6 +19,7 @@ import time
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.hardware.esp32_device import other_sf, phy_text, radio_arguments
 from tools.hardware import mast_checks as field
 from tools.hardware import companion_cli as stock_cli
 from tools.hardware import companion_device as stock
@@ -83,7 +84,7 @@ def exercise(extended=False, private_only=False, https_only=False):
         "sync_msgs", "msgs_subscribe", "chan 1 '!ping'", "sleep 1", "ver", "sleep 3",
         "sleep 35", "chan 1 '!test'", "sleep 1", "ver", "sleep 3", "sync_msgs"], timeout=90)
     messages = verify_channel_messages(replies)
-    print("PASS independent stock 1.19.0 RF hashtag Pong and RSSI/SNR on 912.525", flush=True)
+    print("PASS independent stock 1.19.0 RF hashtag Pong and RSSI/SNR", flush=True)
 
     nonce = "field-tcp-" + secrets.token_hex(4)
     with ThreadPoolExecutor(max_workers=1) as executor:
@@ -324,14 +325,20 @@ def management_exercise():
     management = keys["management"]
     original = field.admin_status()
     field.require_phy(original, field.active_profile())
+    frequency, bandwidth, sf, cr, power = field.active_profile()
+    test_sf, test_power = other_sf(), power - 1
+
+    def stock_radio(factor):
+        return f"set radio {frequency / 1e6:g},{bandwidth / 1e3:g},{factor},{cr}"
+
     if "saved=1" not in original["wifi status"] or "connected=1" not in original["wifi status"]:
         raise ValueError("Expected the existing saved, connected WiFi override")
     stock.check()
     time.sleep(3)
     peer = stock_cli.read_only_status()
     if (peer["native_path_hash_mode"] != 2 or peer["phy"] != {
-            "radio_freq": 912.525, "radio_bw": 250, "radio_sf": 7, "radio_cr": 5, "tx_power": 2}):
-        raise ValueError("Stock peer must already have the three-byte lab profile")
+            "radio_freq": frequency / 1e6, "radio_bw": bandwidth / 1e3, "radio_sf": sf, "radio_cr": cr, "tx_power": power}):
+        raise ValueError("Stock peer must already have the three-byte active profile")
     password = field.private_file(field.LAB / "password", 15).decode("ascii")
     label = "stock-management-" + str(time.time_ns())
     tag = secrets.randbits(8)
@@ -358,7 +365,7 @@ def management_exercise():
     lines = ["ver", "infos", "clock sync", "sync_msgs", "msgs_subscribe",
              f"add_contact {management} 2 Aspen-Admin"]
     login(lines)
-    command(lines, "status", "PHY=912525000,250000,7,5,2")
+    command(lines, "status", phy_text())
     command(lines, "source hash", original["source hash"])
     preflight = stock_cli.run_cli(label + "-login", lines, private_script=True, allow_login_failure=True)
     versions = stock_cli.values_with(preflight, "ver")
@@ -380,24 +387,24 @@ def management_exercise():
     command(lines, "wifi ssid hex " + ("rf-only-" + str(time.time_ns())).encode().hex())
     command(lines, "wifi apply", delay=4)
     command(lines, "wifi status", "connected=0")
-    command(lines, "radio 912525000 250000 7 5 1", "Accepted radio change")
+    command(lines, "radio " + radio_arguments(power=test_power), "Accepted radio change")
     command(lines, "job", "Radio applied and saved;")
-    command(lines, "status", "PHY=912525000,250000,7,5,1")
+    command(lines, "status", phy_text(power=test_power))
     command(lines, "reboot", "Accepted reboot", delay=14)
     login(lines)
-    command(lines, "status", "PHY=912525000,250000,7,5,1")
+    command(lines, "status", phy_text(power=test_power))
     command(lines, "wifi status", "connected=0")
     command(lines, "source hash", original["source hash"])
     command(lines, "role-path", original["role-path"])
-    command(lines, f"tempradio {temporary_seconds} 912525000 250000 8 5 1", "Accepted radio change")
-    lines.extend(["set radio 912.525,250,8,5", "infos", "sleep 1"])
+    command(lines, f"tempradio {temporary_seconds} " + radio_arguments(sf=test_sf, power=test_power), "Accepted radio change")
+    lines.extend([stock_radio(test_sf), "infos", "sleep 1"])
     login(lines)
-    command(lines, "status", "PHY=912525000,250000,8,5,1")
+    command(lines, "status", phy_text(sf=test_sf, power=test_power))
     command(lines, "wifi status", "connected=0")
     command(lines, "status", "temp=1")
-    lines.extend(["infos", f"sleep {temporary_seconds + 3}", "set radio 912.525,250,7,5", "sleep 1"])
+    lines.extend(["infos", f"sleep {temporary_seconds + 3}", stock_radio(sf), "sleep 1"])
     login(lines)
-    command(lines, "status", "PHY=912525000,250000,7,5,1")
+    command(lines, "status", phy_text(power=test_power))
     command(lines, "status", "temp=0")
     command(lines, "job", "Temporary radio restored;")
     try:
@@ -422,30 +429,30 @@ def management_exercise():
         receipts = [management_reply(rows, management, prefix, value)
                     for prefix, value in expected.items()]
         modes = stock_cli.values_with(rows, "radio_sf")
-        if not any(row["radio_sf"] == 8 and row.get("public_key") == peer["public_key"] for row in modes):
-            raise ValueError("Stock companion never confirmed the temporary physical SF8 profile")
+        if not any(row["radio_sf"] == test_sf and row.get("public_key") == peer["public_key"] for row in modes):
+            raise ValueError("Stock companion never confirmed the temporary physical spreading factor")
         evidence["offline_receipts"] = receipts
         evidence["physical_sf8_peer"] = True
         evidence["offline_verified"] = True
         print("PASS stock companion encrypted management with WiFi disconnected: persistent power "
-              "change/reboot, actual SF8 exchange and automatic SF7 return", flush=True)
+              "change/reboot, exchange on the temporary SF and automatic return", flush=True)
     finally:
-        # A failed script can leave the peer on SF8. Wait out the bounded mast
+        # A failed script can leave the peer on the temporary SF. Wait out the bounded mast
         # temporary profile, then restore both through the same stock interface.
         stock.check()
         time.sleep(3)
         expected.clear()
-        recovery = ["set radio 912.525,250,7,5", "set tx 2", "clock sync",
+        recovery = [stock_radio(sf), f"set tx {power}", "clock sync",
                     "sync_msgs", "msgs_subscribe"]
         if not evidence["offline_verified"]:
             recovery.append(f"sleep {temporary_seconds + 3}")
         login(recovery)
-        command(recovery, "radio 912525000 250000 7 5 2", "Accepted radio change")
+        command(recovery, "radio " + radio_arguments(), "Accepted radio change")
         command(recovery, "job", "Radio applied and saved;")
         command(recovery, "wifi ssid hex " + ssid.hex())
         command(recovery, "wifi apply", delay=8)
         command(recovery, "wifi status", "connected=1")
-        command(recovery, "status", "PHY=912525000,250000,7,5,2")
+        command(recovery, "status", phy_text())
         command(recovery, "source hash", original["source hash"])
         command(recovery, "role-path", original["role-path"])
         recovery.extend(["ver", "infos"])
@@ -489,7 +496,7 @@ def main(extended=False, smoke=False, private_only=False, https_only=False, admi
                     path_exercise() if path_only else admission_exercise(preserve_peer=True))
         evidence["peer_retained"] = True
         field.save("field-stock-evidence-" + str(time.time_ns()) + ".json", evidence)
-        print("PASS independent RF; Cedar-Base retained on 912.525 with its stable identity "
+        print("PASS independent RF; Cedar-Base retained with its stable identity "
               "and three-byte paths; no backup/restore performed", flush=True)
         return
     stock.verified_backup()
@@ -532,7 +539,7 @@ if __name__ == "__main__":
     parser.add_argument("--keep-peer", action="store_true",
                         help="Use installed stock peer; preserve identity and retain its three-byte field profile")
     parser.add_argument("--lab", action="store_true",
-                        help="Compatibility flag requiring kept-peer checks; all checks now use 912.525/BW250")
+                        help="Compatibility flag requiring kept-peer checks")
     args = parser.parse_args()
     main(args.extended, args.source_smoke, args.private_only, args.https_only, args.admission_only,
          args.keep_peer, args.lab, args.path_only, args.management_only)

@@ -789,8 +789,8 @@ static void companion_contact_capacity() {
     for (unsigned j = 0; j < 6; ++j) frame[36 + j] = index + j;
     snprintf(reinterpret_cast<char *>(frame.data() + 100), 32, "retained-%03u", index);
     queued_tx::put32(frame.data() + 132, 1700000000u + index);
-    queued_tx::put32(frame.data() + 136, 53546000u + index);
-    queued_tx::put32(frame.data() + 140, uint32_t(-113493800));
+    queued_tx::put32(frame.data() + 136, 45421000u + index);
+    queued_tx::put32(frame.data() + 140, uint32_t(-75697200));
     queued_tx::put32(frame.data() + 144, 1700001000u + index);
     contacts.push_back(frame);
     if (index < 64) {

@@ -66,15 +66,14 @@ def preflight():
     digest = hashlib.sha256(raw).hexdigest()
     original = preparation.backup_app(raw, digest)
     current = dashboard()
-    if (current["profile"]["frequency_hz"] != 912525000 or
-            current["kiss"]["connected"] or current["scheduler"]["queued"] or
+    if (current["kiss"]["connected"] or current["scheduler"]["queued"] or
             current["scheduler"]["transmitting"]):
-        raise ValueError("Spare must be idle on original 912.525 lab PHY")
-    if not stock.device_port().is_symlink() or stock.device_port().resolve().name != "ttyACM2":
-        raise ValueError("Configured companion USB mapping changed; serial access refused")
+        raise ValueError("Companion radio must be idle")
+    if not stock.device_port().is_symlink():
+        raise ValueError("Set companion_port to the board's stable /dev/serial/by-id path")
     users = subprocess.run(["fuser", str(stock.device_port().resolve())], capture_output=True, text=True)
     if users.returncode not in (0, 1) or users.stdout.strip():
-        raise ValueError("Spare serial port has an owner or cannot be checked")
+        raise ValueError("Companion serial port has an owner or cannot be checked")
     if not (DIRECTORY / "before.json").exists():
         save("before.json", current)
     save("rollback-app.bin", original)
@@ -96,10 +95,8 @@ def build():
     values = preparation.settings(environment_file())
     values.update({name: os.environ[name] for name in preparation.KEYS if name in os.environ})
     native = preparation.configuration(values)
-    if (native["ONCHIP_BOT_HOME_ADDRESS"] != inventory_value("service_address") or
-            native["ONCHIP_BOT_HOME_HOST"] != inventory_value("service_hostname") or
-            native["ONCHIP_BOT_HOME_PORT"] != 8787 or native["ONCHIP_BOT_HOME_OPERATIONS"] != 3):
-        raise ValueError("Only the authorized health/echo reference service is allowed")
+    if native["ONCHIP_BOT_HOME_OPERATIONS"] & 3 != 3:
+        raise ValueError("The self-test needs the health and echo operations")
     ssid, password = lan_credentials()
     native.update(WIFI_SSID=ssid.decode(), WIFI_PWD=password.decode(),
                   KISS_HOSTNAME="meshcore-https-peer",

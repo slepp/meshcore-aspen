@@ -123,7 +123,7 @@ Do not rely on automatic mDNS conflict renaming for multiple radios.
 
 Aspen (`MESHCORE_ONCHIP`) builds append the last three bytes of the board's
 factory WiFi MAC in lowercase hex, so the public image answers at
-`aspen-XXXXXX.local`, for example `aspen-8807b0.local`. The name stays the
+`aspen-XXXXXX.local`, for example `aspen-005301.local`. The name stays the
 same across firmware updates and flash erases, and several Aspen radios on one
 LAN do not clash. USB diagnostics print it at boot as `WiFi hostname: NAME`;
 `/api/status` reports it as `wifi.hostname`, the dashboard shows it beside the

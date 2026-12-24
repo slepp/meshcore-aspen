@@ -14,8 +14,8 @@ fn main() {
     let restored = preferences.decode(preferences.encode(updated).expect("encode preferences")).expect("decode preferences");
     assert(restored.owner == "operator\nstation");
     var located = restored;
-    located.latitude = 53.546123456789;
-    located.longitude = -113.493987654321;
+    located.latitude = 45.421123456789;
+    located.longitude = -75.697987654321;
     located.rtc_offset = -86401;
     located.advert_location = 2;
     located.rxdelay = 20.0;
@@ -41,7 +41,7 @@ fn main() {
             assert(preferences.change(located, key, value).is_err());
         }
     }
-    for value in [0.0, -0.0, 53.546123456789, -113.493987654321] {
+    for value in [0.0, -0.0, 45.421123456789, -75.697987654321] {
         assert(binary.finite_float64(binary.float64(value).expect("binary64")).expect("binary64 decode").to_bits() == value.to_bits());
     }
     assert(preferences.change(prefs, "path.hash.mode", "3").is_err());

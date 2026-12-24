@@ -61,46 +61,15 @@ jobs:
           "$WASM_CC" --version
           "$("$WASM_CC" --target=wasm32 -print-prog-name=wasm-ld)" --version
           make -C hosts/willow -j2 check
-  shared-room:
-    name: Shared room Worker, web UI and opaque frontend
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: services/shared-room/package-lock.json
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: clients/room-tui/go.mod
-          cache-dependency-path: clients/room-tui/go.sum
-      - name: Check Worker
-        working-directory: services/shared-room
-        env:
-          WRANGLER_SEND_METRICS: 'false'
-          WRANGLER_LOG_PATH: .wrangler/check.log
-        run: |
-          npm ci
-          npm run typecheck
-          npm test
-          npm run test:browser
-          npm run build
-      - name: Check portable opaque frontend
-        run: |
-          make -C firmware/shared/cloudroom "$(pwd)/.tmp/cloudroom-wire/opaque"
-          .tmp/cloudroom-wire/opaque
   room-tui:
-    name: Room terminal client and Worker integration
+    name: Shared-room clients and pinned Worker integration
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          submodules: true
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: clients/room-tui/go.mod
@@ -121,6 +90,14 @@ jobs:
           go test -race ./...
           go vet ./...
           node test/worker.mjs
+      - name: Check browser sign-in and terminal approval
+        working-directory: services/shared-room
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+          ROOM_TUI_DIR: ${{ github.workspace }}/clients/room-tui
+        run: npm run test:browser
+      - name: Check portable driver and parser
+        run: make -C firmware/shared/cloudroom test
   offline:
     name: Linux offline checks
     runs-on: ubuntu-24.04

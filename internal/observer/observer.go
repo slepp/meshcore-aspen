@@ -305,20 +305,22 @@ func (o *Observer) run(ctx context.Context) {
 			lastDropped = dropped
 		}
 	}
+	// Publish the current offline status and let DISCONNECT reach the broker.
+	// Otherwise the broker may keep "online" or send the older last will.
+	signOff := func() {
+		if client == nil {
+			return
+		}
+		if client.IsConnectionOpen() {
+			client.Publish(o.topic+"/status", 1, true, status("offline")).WaitTimeout(time.Second)
+		}
+		client.Disconnect(100)
+	}
 	defer func() {
 		o.mu.Lock()
 		o.closed = true
 		o.mu.Unlock()
-		if client != nil {
-			if client.IsConnectionOpen() {
-				client.Publish(o.topic+"/status", 1, true, status("offline")).WaitTimeout(time.Second)
-			}
-			if publicFormat(o.cfg.Format) {
-				client.Disconnect(100)
-			} else {
-				client.Disconnect(0)
-			}
-		}
+		signOff()
 		if pending != nil {
 			o.dropped.Add(1)
 		}
@@ -348,10 +350,10 @@ func (o *Observer) run(ctx context.Context) {
 			(currentTime.Unix() < 1735689600 ||
 				(!issuedAt.IsZero() && currentTime.Before(issuedAt)) ||
 				(!renewAt.IsZero() && !currentTime.Before(renewAt))) {
-			client.Disconnect(0)
 			o.mu.Lock()
 			o.client = nil
 			o.mu.Unlock()
+			signOff()
 		}
 		if client == nil || !client.IsConnectionOpen() {
 			if client != nil {
@@ -399,6 +401,9 @@ func (o *Observer) run(ctx context.Context) {
 				continue
 			}
 			if !waitToken(ctx, client.Publish(o.topic+"/status", 1, true, status("online"))) {
+				if ctx.Err() != nil {
+					return // signOff needs the open connection.
+				}
 				client.Disconnect(0)
 				if !retry() {
 					return
@@ -433,7 +438,7 @@ func (o *Observer) run(ctx context.Context) {
 		if waitToken(ctx, client.Publish(o.topic+"/packets", 1, false, pending)) {
 			o.published.Add(1)
 			pending = nil
-		} else {
+		} else if ctx.Err() == nil {
 			o.mu.Lock()
 			o.client = nil
 			o.mu.Unlock()

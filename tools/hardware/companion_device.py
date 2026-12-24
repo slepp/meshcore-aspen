@@ -27,8 +27,8 @@ IMAGE = STOCK / ".pio/build/Stock_Xiao_S3_WIO_companion_usb"
 
 
 def check():
-    if not device_port().is_symlink() or device_port().resolve().name == "ttyACM0":
-        raise ValueError("Isolated peer stable by-id path unavailable")
+    if not device_port().is_symlink():
+        raise ValueError("Set companion_port to the board's stable /dev/serial/by-id path")
     result = subprocess.run(
         [sys.executable, str(ESPTOOL), "--chip", "esp32s3", "--port", str(device_port()),
          "--after", "hard_reset", "read_mac"], capture_output=True, text=True, check=True)
@@ -121,7 +121,7 @@ def verify():
             after["kiss"]["capacity"] != before["kiss"]["capacity"]):
         raise ValueError("Restored gateway PHY/capacity differs from its backup snapshot")
     (DIRECTORY / "restored.json").write_text(json.dumps(after, indent=2) + "\n")
-    print("Verified restored gateway HTTP, original 912.525 MHz PHY and KISS capacity", flush=True)
+    print("Verified restored gateway HTTP, original radio profile and KISS capacity", flush=True)
     return after
 
 

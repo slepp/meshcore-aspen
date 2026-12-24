@@ -11,7 +11,7 @@ import urllib.error
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.hardware.esp32_device import DIRECTORY, device_port, status
+from tools.hardware.esp32_device import DIRECTORY, device_port, phy_text, status
 from tools.hardware.management_rf_checks import public_command
 from tools.hardware.admin import checked, install
 from tools.hardware.wifi_checks import native, web
@@ -111,8 +111,8 @@ def main():
     try:
         client = connect()
         initial = checked(client, "status")
-        if "PHY=912525000,250000,7,5,2" not in initial or "temp=0" not in initial:
-            raise ValueError("Refusing VM fixture outside the permanent isolated lab PHY")
+        if phy_text() not in initial or "temp=0" not in initial:
+            raise ValueError("Refusing VM fixture outside the active radio profile")
         if "connected=1" not in checked(client, "wifi status"):
             raise ValueError("Mast must be connected to the existing real LAN")
         if not checked(client, "source api").startswith("API named-commands-v1 "):

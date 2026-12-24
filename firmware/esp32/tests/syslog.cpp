@@ -7,11 +7,11 @@ int main() {
   using namespace onchip;
   SyslogConfig config;
   assert(config.valid() && !config.enabled);
-  assert(parseSyslogDestination("10.16.1.35", config) && config.port == 514);
-  assert(config.enabled && !strcmp(config.host, "10.16.1.35"));
-  assert(parseSyslogDestination("10.16.1.35:65535", config) && config.port == 65535);
-  assert(parseSyslogDestination("syslog.k3s.ca:1514", config));
-  assert(!strcmp(config.host, "syslog.k3s.ca") && config.port == 1514);
+  assert(parseSyslogDestination("192.0.2.35", config) && config.port == 514);
+  assert(config.enabled && !strcmp(config.host, "192.0.2.35"));
+  assert(parseSyslogDestination("192.0.2.35:65535", config) && config.port == 65535);
+  assert(parseSyslogDestination("syslog.example.net:1514", config));
+  assert(!strcmp(config.host, "syslog.example.net") && config.port == 1514);
   const auto before = config;
   const char *invalid[] = {"", "off ", "-host:514", "10.1.2", "10.1.2.3.4", "10.1.2.256",
     "10.1.2.-1", "10.1.2.3:", "10.1.2.3:0", "10.1.2.3:65536", "10.1.2.3:514x",
@@ -27,8 +27,8 @@ int main() {
   config.enabled = 2;
   assert(!config.valid());
   LegacySyslogConfig legacy;
-  legacy.enabled = 1; legacy.address[0] = 10; legacy.address[1] = 16; legacy.address[2] = 1; legacy.address[3] = 35;
-  assert(upgradeSyslog(legacy, config) && !strcmp(config.host, "10.16.1.35") && config.port == 514);
+  legacy.enabled = 1; legacy.address[0] = 192; legacy.address[1] = 0; legacy.address[2] = 2; legacy.address[3] = 35;
+  assert(upgradeSyslog(legacy, config) && !strcmp(config.host, "192.0.2.35") && config.port == 514);
   legacy.version = 9;
   assert(!upgradeSyslog(legacy, config));
   char packet[512];

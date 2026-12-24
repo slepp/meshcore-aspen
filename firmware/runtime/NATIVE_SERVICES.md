@@ -42,7 +42,7 @@ The frontend owns no room private keys and retains no replacement history.
 build-provider seams; default configuration starts no identities or sockets.
 `cloudroom status`, `cloudroom error` and explicit `cloudroom advertise ALIAS`
 retain their existing command names.
-The generic image loads [saved frontend settings](../../services/shared-room/NATIVE.md#configure-the-generic-image)
+The generic image loads [saved frontend settings](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md#configure-the-generic-image)
 through this same boundary; a private build provider remains available to
 custom applications. Configuration changes apply after restart.
 
@@ -51,7 +51,7 @@ custom applications. Configuration changes apply after restart.
 Keep protocol/state-machine code in `firmware/shared/<service>` and board
 adapters beside the board runtime. The current room split already follows
 this arrangement: `shared/cloudroom` is portable, `esp32/CloudRoomService`
-owns board resources, and `services/shared-room` owns the backend.
+owns board resources, and the [aspen-shared-room](https://github.com/slepp/aspen-shared-room) Worker owns the backend.
 
 Implement `NativeNetworkService`, initialize all queues before registration
 and provide a dispatch-side begin/poll pair. Use a build flag and explicit

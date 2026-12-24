@@ -8,7 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 UPSTREAM = Path(os.environ.get("MESHCORE_UPSTREAM", ROOT / ".tmp/onchip-upstream"))
-FILES = ("CustomSX1262Wrapper.h", "RadioLibWrappers.cpp", "SX126xReset.h")
+FILES = ("src/helpers/radiolib/CustomSX1262Wrapper.h", "src/helpers/radiolib/RadioLibWrappers.cpp",
+         "src/helpers/radiolib/SX126xReset.h", "examples/kiss_modem/KissModem.h")
 
 RADIO = r'''
 #pragma once
@@ -77,10 +78,10 @@ class Reset(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="sx126x-reset-") as directory:
             root = Path(directory)
             for name in FILES:
-                path = root / "src/helpers/radiolib" / name
+                path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(subprocess.check_output(
-                    ["git", "-C", str(UPSTREAM), "show", "HEAD:src/helpers/radiolib/" + name]))
+                    ["git", "-C", str(UPSTREAM), "show", "HEAD:" + name]))
             patch = ROOT / "firmware/shared/radio-reconfigure.patch"
             subprocess.run(["git", "apply", str(patch)], cwd=root, check=True)
             subprocess.run(["git", "apply", "--reverse", "--check", str(patch)], cwd=root, check=True)

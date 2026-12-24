@@ -98,7 +98,7 @@ alone means there is a last-good sample, which may be stale. The status
 display retains that sample for diagnosis; use `fresh` before treating its
 voltage as current. Battery percentage is not inferred from voltage.
 `route ridge` reads the current outbound path without sending a packet:
-`route=unknown` needs flood discovery, while `route=3:cc268a` uses that
+`route=unknown` needs flood discovery, while `route=3:cca1b2` uses that
 three-byte hop. Routes learned from authenticated status/PATH responses
 replace the previous path automatically. `repair=1` means three consecutive
 failures require flood discovery on the next eligible poll; the saved discovery
@@ -160,11 +160,11 @@ python3 -B tools/admin.py \
 In an authenticated private DM from a trusted owner:
 
 ```text
-!rcmd d1,d2,d4,d7,wye ver
+!rcmd hill,lake,mill,park,ridge ver
 !rcmd all get txdelay
-!rcmd d1,d2 neighbors
-!rcmd d1,d2 gps
-!rcmd-write d1,d2 set flood.max 4
+!rcmd hill,lake neighbors
+!rcmd hill,lake gps
+!rcmd-write hill,lake set flood.max 4
 ```
 
 Select configured aliases or group names, separated by commas; case does not
@@ -197,19 +197,19 @@ group can leave every member unreachable.
 ### Repeater groups
 
 A group is a name for a set of configured repeaters, such as `all` for the
-nodes you operate or `sherwood` for one site. Define groups on the monitor's
+nodes you operate or `north` for one site. Define groups on the monitor's
 authenticated management connection:
 
 ```text
-bot repeaters group all d1,d2,d4,d7,wye
-bot repeaters group sherwood d1,wye
+bot repeaters group all hill,lake,mill,park,ridge
+bot repeaters group north hill,ridge
 bot repeaters groups
 bot repeaters group all
-bot repeaters group sherwood -
+bot repeaters group north -
 ```
 
 Members are configured aliases or unique public-key prefixes of at least four
-hex digits (`d12600` selects the target whose key starts with those digits).
+hex digits (`d1c3d4` selects the target whose key starts with those digits).
 The reply lists the aliases that were saved. `group NAME -` removes a group.
 Up to four groups are saved with the repeater settings, in the same file as the
 targets and without extra NVS entries. Group names and aliases are 1..16 bytes:
@@ -217,7 +217,7 @@ a lowercase letter, then lowercase letters, digits, `-` or `_`. A group name
 cannot match an alias, and an alias cannot be added with a group's name.
 `bot repeaters help groups` summarises these commands.
 
-`!rcmd all ver` and `!rcmd-write sherwood set flood.max 4` expand the group when
+`!rcmd all ver` and `!rcmd-write north set flood.max 4` expand the group when
 the command starts. Removing a target removes it from every group, and a group
 left with no members is deleted. A new target never inherits memberships.
 A change outside the group list above refuses a group of more than one member.

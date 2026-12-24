@@ -73,9 +73,9 @@ assert.equal(element('roles').children.length, 0);
 snapshot.kiss.connected = 0;
 snapshot.kiss.clients = [];
 snapshot.companion = {listening: true, port: 5000, connected: 2, capacity: 2, rejected: 3,
-  clients: [{slot: 1, address: '10.16.1.95', port: 34922, generation: 9,
+  clients: [{slot: 1, address: '192.0.2.95', port: 34922, generation: 9,
     protocol_version: 13, app_started: true, app_name: '<img src=x onerror=alert(1)>'},
-    {slot: 0, address: '10.16.1.95', port: 46864, generation: 1,
+    {slot: 0, address: '192.0.2.95', port: 46864, generation: 1,
       protocol_version: 0, app_started: false, app_name: ''}]};
 show(snapshot);
 assert.equal(element('companion-panel').hidden, false);
@@ -85,7 +85,7 @@ assert.match(element('companion-status').textContent, /Full:.*rejected/);
 assert.match(element('companion-detail').textContent, /Disconnect another companion client/);
 assert.equal(element('companion-status').className, 'warning');
 const clientRow = element('companion-clients').children[0];
-assert.equal(clientRow.children[1].textContent, '10.16.1.95:34922');
+assert.equal(clientRow.children[1].textContent, '192.0.2.95:34922');
 assert.equal(clientRow.children[2].textContent, snapshot.companion.clients[0].app_name);
 assert.equal(clientRow.children[4].textContent, 'v13');
 assert.equal(element('companion-clients').children[1].children[2].textContent, 'Not supplied');

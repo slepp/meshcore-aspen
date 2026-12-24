@@ -299,7 +299,7 @@ Set `MESHCORE_OBSERVER_TEST_HOST` to the checker's private or loopback IP addres
 Supply `MESHCORE_ASPEN_OBSERVER_PUBLIC_KEY` from Aspen's read-only dashboard.
 It binds a kernel-assigned port on that address,
 accepts only the configured
-observer identity and `meshcore/YEG/KEY/{packets,status}`, and never forwards.
+observer identity and `meshcore/YYZ/KEY/{packets,status}`, and never forwards.
 The server key remains in memory; recorded authentication data contains
 claims, not CONNECT passwords. Create `stop` in that directory to close it.
 Application-only test builds need its generated CA and exact endpoint/audience.

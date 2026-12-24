@@ -53,7 +53,7 @@ uses Git-tracked files; explicit paths also include new files.
 | Willow controls and status | `hosts/willow/src`, `hosts/willow/native`, `hosts/willow/docs`, launch tools |
 | Birch controls and status | `cmd`, `internal/app/admin_page.html`, `internal` handlers |
 | Mesh commands | Native command handlers, `firmware/runtime/plugins`, `command-library` |
-| Shared room and terminal client | `services/shared-room`, `clients/room-tui` |
+| Shared room and terminal client | The [aspen-shared-room](https://github.com/slepp/aspen-shared-room) repository, `clients/room-tui` |
 | Monitoring | `dashboards/grafana` JSON titles, descriptions, legends and value mappings |
 | Publishing and operator tools | Help and errors in `tools`, firmware setup/update helpers |
 | Website | The separate website checkout's `public/projects/meshcore` pages |

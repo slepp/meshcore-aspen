@@ -28,7 +28,7 @@ func peers() (Identity, meshcore.LocalIdentity) {
 	}
 	room := meshcore.NewLocalIdentityFromSeed(roomSeed)
 	client := meshcore.NewLocalIdentityFromSeed(clientSeed)
-	return Identity{Alias: "A", Name: "WelcomeYEG", Key: room, PathHashMode: 2}, client
+	return Identity{Alias: "A", Name: "WelcomeExample", Key: room, PathHashMode: 2}, client
 }
 func wire(t *testing.T, p *meshcore.Packet) []byte {
 	t.Helper()

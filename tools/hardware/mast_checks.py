@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.hardware.esp32_device import DIRECTORY as LAB, device_mac, device_port, ROOT, check
+from tools.hardware.esp32_device import active_profile, DIRECTORY as LAB, device_mac, device_port, phy_text, ROOT, check
 from tools.hardware.admin import NativeClient, checked, encrypt, private_file
 from tools.hardware.rf import kiss, wait_receipt
 from tools.hardware.role_checks import connect, select
@@ -47,9 +47,7 @@ def gateway_host():
     return inventory_value("gateway_host")
 def channel_tag():
     return inventory_value("channel_tag")
-def active_profile():
-    return tuple(inventory_value("active_profile"))
-# Historical commissioning profile; active fleet operations use LAB_PHY.
+# Historical commissioning profile; active operations use active_profile().
 def commissioning_profile():
     return tuple(inventory_value("commissioning_profile"))
 
@@ -376,7 +374,7 @@ def deploy(allow_protected_room=False):
                            "channel": channel_tag(), "protocol": 13, "retune_requested_at": requested_at,
                            "launch_confirmed_at": confirmed_at, "status_url": f"http://{mast_host()}/api/status",
                            "acceptance": acceptance})
-    print(f"Beta mast on isolated 912.525/BW250/SF7/CR5; native protocol13 TCP {mast_host()}:5000; {channel_tag()}; "
+    print(f"Beta mast on {phy_text()}; native protocol13 TCP {mast_host()}:5000; {channel_tag()}; "
           f"launch confirmed {confirmed_at}; status http://{mast_host()}/api/status", flush=True)
     if not acceptance["room_guest_login"]:
         print("Room guest access remains protected and unverified; no credential/policy change", flush=True)
@@ -453,7 +451,7 @@ def conversation_check():
 def fleet_peer():
     from tools.hardware.companion_cli import configure
     _, _, identity = configure(public=True, preserve_identity=True, name="Cedar-Base")
-    print("Cedar-Base on 912.525/250, three-byte paths, preserved key " + identity, flush=True)
+    print("Cedar-Base on the active radio profile, three-byte paths, preserved key " + identity, flush=True)
 
 
 def rf_management_check():
@@ -767,8 +765,9 @@ def fleet_names(notify_only=False):
     record = nrf.private_directory(DIRECTORY / label)
     pine_before, _, pine_keys = nrf.snapshot(pine_port, record, "pine-before.json", True)
     radio = tuple(map(float, pine_before["get radio"].strip().removeprefix("> ").split(",")))
-    if (len(radio) != 4 or abs(radio[0] - 912.525) > .0001 or radio[1:] != (250, 7, 5) or
-            pine_before["get tx"].strip() != "> 2" or
+    frequency, bandwidth, sf, cr, power = active_profile()
+    if (len(radio) != 4 or abs(radio[0] - frequency / 1e6) > .0001 or radio[1:] != (bandwidth / 1e3, sf, cr) or
+            pine_before["get tx"].strip() != f"> {power}" or
             pine_before["get path.hash.mode"].strip() != "> 2"):
         raise ValueError("Pine is not on the lab profile/three-byte path mode")
     with nrf.connection(pine_port) as link:
@@ -917,7 +916,8 @@ def fleet_gateway():
     write(config, {
         "radio_address": host + ":8001", "phy_authority": "host", "require_parity": True,
         "enabled_roles": [], "state_dir": "birch-controller-state",
-        "radio": {"FreqHz": active_profile()[0], "BwHz": active_profile()[1], "SF": 7, "CR": 5}, "tx_power": 2,
+        "radio": {"FreqHz": active_profile()[0], "BwHz": active_profile()[1], "SF": active_profile()[2],
+                  "CR": active_profile()[3]}, "tx_power": active_profile()[4],
         "status_listen": "127.0.0.1:19089", "advert_interval_seconds": 0,
         "mqtt": {"url": "", "broker_listen": ""}})
     with (DIRECTORY / ("birch-controller-" + str(time.time_ns()) + ".log")).open("x") as log:
@@ -935,7 +935,7 @@ def fleet_gateway():
                           ("frequency_hz", "bandwidth_hz", "sf", "cr", "tx_power_dbm")) == active_profile() and
                         profile["committed"] and not profile["fault"]):
                     save("birch-lab-" + str(time.time_ns()) + ".json", state)
-                    print("Birch KISS radio committed to 912.525/250; host roles paused, identities retained",
+                    print("Birch KISS radio committed to the active profile; host roles paused, identities retained",
                           flush=True)
                     return
             raise TimeoutError("Birch radio did not apply the lab profile")
