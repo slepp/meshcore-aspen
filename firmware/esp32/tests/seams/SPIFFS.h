@@ -9,6 +9,7 @@ inline std::map<std::string, std::vector<uint8_t>> files;
 inline bool failRemove = false, failOpen = false;
 // Fails opens under this path prefix, leaving every other file readable.
 inline std::string failOpenPrefix;
+inline bool missingReadsOpenDirectory = false;
 inline bool failReadAfterRename = false;
 inline unsigned directoryReads = 0;
 inline size_t maxPathLength = std::numeric_limits<size_t>::max();
@@ -123,8 +124,10 @@ public:
     if (failOpen || (!failOpenPrefix.empty() && !strncmp(path, failOpenPrefix.c_str(), failOpenPrefix.size())) || strlen(path) > maxPathLength)
       return {};
     const bool writable = mode[0] != 'r' || strchr(mode, '+');
-    if (!writable && strcmp(path, "/") && !exists(path))
+    if (!writable && strcmp(path, "/") && !exists(path)) {
+      if (missingReadsOpenDirectory) return std::make_shared<FileImpl>("/", false);
       return {};
+    }
     if (mode[0] == 'w')
       files[path].clear();
     auto result = std::make_shared<FileImpl>(path, writable);

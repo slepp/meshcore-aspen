@@ -356,15 +356,22 @@ static void companion_checkpoint() {
     restarted.mux.received(request.data(), request.size(), -90, 5); restarted.step(300);
     assert(caller.replies(restarted.bot.publicKey(), restarted.radio) == std::vector<std::string>{"Pong"});
   }
-  // A restart between the two renames loads the old preferences and channels.
+  // SPIFFS can open the missing primary as a directory between renames.
   filesystem_test::files = committed;
+  filesystem_test::missingReadsOpenDirectory = true;
+  filesystem_test::files.erase("/companion/contacts3");
   filesystem_test::files.erase("/companion/prefs.json");
   filesystem_test::files.erase("/companion/channels2");
   {
     BetaFixture restarted(true);
     assert(restarted.action("role name companion") == "Name: App");
     assert(restarted.action("role channel companion 1").find("name=Ops ") != std::string::npos);
+    unsigned cursor = 0; uint8_t key[32]{}, raw[255]{}, size = 0;
+    assert(companionContactAdvert(caller.self_id.pub_key, cursor, key, raw, size));
+    assert(companionFlush());
+    assert(filesystem_test::files.at("/companion/contacts3").size() > 32);
   }
+  filesystem_test::missingReadsOpenDirectory = false;
   // A rolled-back application can legitimately clear legacy metadata; never resurrect its previous contacts.
   filesystem_test::files = committed;
   filesystem_test::files["/companion/contacts3"].clear();

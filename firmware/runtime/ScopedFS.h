@@ -84,6 +84,16 @@ public:
     errno = 0;
     auto f = base.open(full, mode, create);
     const int code = errno;
+    // ESP32 SPIFFS can return a directory for a missing path. A scoped
+    // record must be a file, even when a valid empty file means "cleared".
+    if (f && f.isDirectory()) {
+      f.close();
+      if (mode[0] != 'r' || strchr(mode, '+')) {
+        state->failed = true;
+        state->remember(EISDIR);
+      }
+      return {};
+    }
     if (!f && (mode[0] != 'r' || strchr(mode, '+'))) {
       state->failed = true;
       state->remember(code);
