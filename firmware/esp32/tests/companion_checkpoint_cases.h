@@ -448,6 +448,32 @@ static void companion_checkpoint() {
     assert(flushRuntimeState());
     assert(ScopedFS::revision() == clean);
     filesystem_test::failOpenPrefix.clear();
+    // The shared radio stores its own profile. Reflecting a retune into
+    // the three roles must not rewrite any of their preference files.
+    const auto initial = f.mux.currentConfiguration();
+    auto changed = initial;
+    changed.sf = 8;
+    changed.bw_hz = 500000;
+    assert(f.mux.applyMastConfiguration(changed, false));
+    f.step(3);
+    assert(!runtimeFlushReady() && runtimeFlushReady());
+    assert(flushRuntimeState());
+    assert(ScopedFS::revision() == clean);
+    assert(f.mux.currentConfiguration().sf == 8);
+    // A stale role setting must still be repaired during the retune.
+    auto &roomPrefs = filesystem_test::files.at("/room/prefs.json");
+    char roomName[32]{};
+    assert(nativeRoleName(Role::Room, roomName) && roomName[0]);
+    const auto first = std::string(roomPrefs.begin(), roomPrefs.end()).find(roomName);
+    assert(first != std::string::npos);
+    const auto expected = roomPrefs.at(first);
+    roomPrefs[first] ^= 1;
+    assert(!runtimeFlushReady() && runtimeFlushReady());
+    assert(flushRuntimeState() && ScopedFS::revision() != clean);
+    const auto &repaired = filesystem_test::files.at("/room/prefs.json");
+    assert(repaired.at(first) == expected);
+    assert(f.mux.applyMastConfiguration(initial, false));
+    f.step(3);
     // An intervening file operation invalidates the earlier readback.
     assert(!runtimeFlushReady());
     assert(runtimeFlushReady());

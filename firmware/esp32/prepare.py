@@ -424,7 +424,7 @@ def generate(upstream, target):
 bool {cls}::onchipFlush() {{
   const auto *check = onchip::preparedFlush();
   const auto *record = check ? &check->records[unsigned(onchip::Role::{role.title()})] : nullptr;
-  if (!(record && record->current(_prefs)) &&
+  if (!(record && record->current(_prefs, onchip::storedRadio)) &&
       !onchip::companion_persistence::prefsCurrent(*_fs, _prefs) && !_cli.savePrefs(_fs)) return false;
   if (!onchip::FlushCheck::saveClients(*_fs, acl, {"saveFilter" if role == "room" else "nullptr"},
                                       record && record->valid ? &record->clients : nullptr)) return false;
@@ -500,7 +500,7 @@ bool OnchipCompanion::onchipFlush() {
   _prefs.node_lon = sensors.node_lon;
   const auto *check = onchip::preparedFlush();
   if (check && !dirty_contacts_expiry && pending_adverts.empty() &&
-      check->records[unsigned(onchip::Role::Companion)].current(_prefs)) {
+      check->records[unsigned(onchip::Role::Companion)].current(_prefs, onchip::storedRadio)) {
     onchip::companion_persistence::CheckedStream bytes;
     ChannelDetails ch;
     const uint8_t reserved[4]{};
@@ -746,6 +746,7 @@ namespace {role}_pool {{
 #undef ONCHIP_PACKET_CAPACITY
 }}
 static ArduinoMillis milliseconds;
+static FlushCheck::RadioFields storedRadio;
 {"mesh::MillisecondClock& companionMillis() { return milliseconds; }" if role == "companion" else ""}
 }}
 #include "{role}/Onchip{role.title()}.cpp"
@@ -827,6 +828,7 @@ static void construct() {{
     return false;
   }
 """
+        wrapper += "  storedRadio.remember(*mesh.getNodePrefs());\n"
         wrapper += f"  reflectSharedConfiguration(*mesh.getNodePrefs(), {role}Radio());\n"
         wrapper += "  report();\n"
         if role != "companion":

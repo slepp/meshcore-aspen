@@ -53,12 +53,43 @@ struct FlushCheck {
     return current();
   }
 
+  // Each native role mirrors the active radio for queries. The shared
+  // modem owns the durable profile, including restoration after a temporary
+  // retune. Keep the five values loaded from the role file for comparison.
+  struct RadioFields {
+    float freq = 0, bw = 0;
+    uint8_t sf = 0, cr = 0;
+    int8_t power = 0;
+
+    template<class Prefs> void remember(const Prefs &p) {
+      freq = p.freq; bw = p.bw; sf = p.sf; cr = p.cr; power = p.tx_power_dbm;
+    }
+    template<class Prefs> void apply(Prefs &p) const {
+      p.freq = freq; p.bw = bw; p.sf = sf; p.cr = cr; p.tx_power_dbm = power;
+    }
+  };
+
   struct Record {
     Digest prefs, clients;
     bool valid = false;
-    template<class Prefs> bool current(Prefs &live) const {
-      companion_persistence::CheckedStream stream;
-      return valid && live.saveSerial(stream) && stream.written && prefs.matches(stream);
+    template<class Prefs> bool current(Prefs &live, RadioFields &stored) const {
+      if (!valid) return false;
+      auto matches = [&]() {
+        companion_persistence::CheckedStream stream;
+        return live.saveSerial(stream) && stream.written && prefs.matches(stream);
+      };
+      if (matches()) {
+        stored.remember(live);
+        return true;
+      }
+      // The serializer refers back to its owner. Use it on dispatch and
+      // restore the live fields before returning, even on a failed match.
+      RadioFields active;
+      active.remember(live);
+      stored.apply(live);
+      const bool unchanged = matches();
+      active.apply(live);
+      return unchanged;
     }
   } records[3];
   Digest channels;

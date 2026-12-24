@@ -900,9 +900,18 @@ Active identities retain the existing raw 64-byte values under the same
 133-byte record containing active/pending keys and flags in that **same key**.
 Reset recovery after power loss uses this marker, not a second storage
 authority. Successful activation restores raw64 storage. Older images cannot
-read pending records: finish lifecycle recovery before downgrading. Native
-SPIFFS preference/contact files retain their existing non-transactional write
-semantics.
+read pending records. Finish lifecycle recovery before downgrading.
+
+The shared modem saves its radio profile separately. Retuning alone leaves
+the room, repeater and companion preference files unchanged. Each role
+reports the active radio settings, including a temporary profile.
+
+The companion verifies the contact table on SPIFFS and keeps the previous
+generation for recovery. Small edits to a full table update only the changed
+rows and digest after the fallback matches the last saved generation. A
+larger rewrite uses a staging file. Signed adverts have their own fallback
+during replacement. Run `state save` and wait for `job` to report
+`State saved` before disconnecting power.
 
 ## One physical scheduler
 
