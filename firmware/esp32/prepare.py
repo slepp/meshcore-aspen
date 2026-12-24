@@ -562,7 +562,30 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
     onchip::ContactRefresh::schedule(dirty_contacts_expiry, millis(), local_refresh);
   }""")
                 text = replace_once(text, "  void saveContacts();", "  bool saveContacts();")
+                # The first slots belong to anonymous requests, outside the saved table.
+                text = replace_once(text, "return getContactByIdx(idx, contact);",
+                                    "return getContactByIdx(MAX_ANON_CONTACTS + idx, contact);")
             if role == "companion" and path.name == "MyMesh.cpp":
+                # An app can add a contact immediately after an anonymous request.
+                # Allocate a permanent slot before clearing the temporary one.
+                text = replace_once(text, """    if (recipient) {
+      updateContactFromFrame(*recipient, last_mod, cmd_frame, len);""", """    const bool temporary = cmd_frame[1 + PUB_KEY_SIZE] == ADV_TYPE_NONE;
+    if (recipient && recipient->type != ADV_TYPE_NONE && temporary) {
+      writeErrFrame(ERR_CODE_ILLEGAL_ARG);
+      return;
+    }
+    if (recipient && (recipient->type != ADV_TYPE_NONE || temporary)) {
+      updateContactFromFrame(*recipient, last_mod, cmd_frame, len);""")
+                text = replace_once(text, "      if (addContact(contact)) {",
+                                    """      if (addContact(contact)) {
+        if (recipient) *recipient = ContactInfo{};""")
+                # Removing a temporary entry must not shift the saved table.
+                text = replace_once(text, "    if (recipient && removeContact(*recipient)) {",
+                                    """    if (recipient && recipient->type == ADV_TYPE_NONE) {
+      *recipient = ContactInfo{};
+      writeOKFrame();
+    } else if (recipient && removeContact(*recipient)) {""")
+
                 text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",
                                     "onchipDirtyContacts();")
                 text = text.replace("_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);",

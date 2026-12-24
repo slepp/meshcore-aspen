@@ -860,12 +860,39 @@ static void companion_contact_capacity() {
         assert(client.response(f) == Bytes{0});
       }
     };
+    // A temporary lookup must never move a saved contact into the reserved slots.
+    Bytes temporary = contacts[64];
+    temporary[33] = 0; // ADV_TYPE_NONE
+    client.command(temporary);
+    assert(client.response(f) == Bytes{0});
+    Bytes remove(temporary.begin(), temporary.begin() + 33);
+    remove[0] = 15;
+    client.command(remove);
+    assert(client.response(f) == Bytes{0});
+    client.command(temporary);
+    assert(client.response(f) == Bytes{0});
+    // Promote the same key through the normal add command while space remains.
     for (unsigned i = 64; i < MAX_CONTACTS; ++i) {
       if (i == MAX_CONTACTS - 2) clearStrangers();
       client.command(contacts[i]);
       assert(client.response(f) == Bytes{0});
     }
+    client.command(temporary);
+    assert(client.response(f) == (Bytes{1, 6})); // A saved entry cannot become a temporary slot.
     query(client, 64); query(client, 255);
+    // A request for a stranger uses a temporary slot even with a full address book.
+    Bytes request(contacts.back().begin(), contacts.back().begin() + 33);
+    request[0] = 57;
+    request.push_back(1);
+    client.command(request);
+    assert(client.response(f).front() == 6);
+    client.command(contacts.back());
+    assert(client.response(f) == (Bytes{1, 3}));
+    assert(onchip::companionFlush());
+    request[0] = 15;
+    request.pop_back();
+    client.command(request);
+    assert(client.response(f) == Bytes{0});
     client.command(contacts[MAX_CONTACTS]);
     assert(client.response(f) == (Bytes{1, 3})); // Native table-full error; no eviction.
     memcpy(contacts[255].data() + 100, "updated-contact", 16);
