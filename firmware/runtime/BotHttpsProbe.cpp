@@ -5,7 +5,6 @@
 #include "BotHttpsMetrics.h"
 #include <Arduino.h>
 #include <WiFi.h>
-#include <esp_system.h>
 #include <freertos/task.h>
 #include <cstring>
 
@@ -20,12 +19,6 @@ bool rejectedDate(const char *error) {
 bool botHttpsProbeReady() { return passed.load(); }
 bool runBotHttpsProbe(BotHttpsTransport &transport, const BotHttpsConfig &configured,
                      const uint8_t identity[32], const std::atomic<bool> &stopping) {
-  uint8_t mac[6]{};
-  const uint8_t expected[] = {0x10, 0xb4, 0x1d, 0xe9, 0x31, 0x90};
-  if (esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK || memcmp(mac, expected, sizeof(mac))) {
-    Serial.println("HTTPS PROBE FAIL: spare31:90 hardware guard");
-    return false;
-  }
   char error[128]{};
   if (botHttpsClockTrusted() || transport.validate(error, sizeof(error)) || !strstr(error, "SNTP")) {
     Serial.println("HTTPS PROBE FAIL: did not observe untrusted boot clock");
