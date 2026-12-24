@@ -3212,9 +3212,13 @@ static void anonymous_channel_routes() {
 
 static void find_path_full_contact_scan() {
   using namespace contact_recovery_test;
+  // Earlier route tests save contacts on shutdown. This case fills all 16 slots itself.
+  filesystem_test::files.erase("/command-bot/learned-0");
+  filesystem_test::files.erase("/command-bot/learned-1");
   assert(saveBotEnabled(true) && saveBotRadioPolicy({}) && saveBotRepeaterPolicy({}));
   Fixture f; f.start();
   Peer caller; f.learn(caller);
+  assert(status(f).find("Contacts=1/16 observed=1") == 0);
   const uint8_t nibble = (caller.self_id.pub_key[0] & 0xf0) == 0xd0 ? 0xe0 : 0xd0;
   std::vector<std::unique_ptr<Peer>> cached;
   saved.clear();
