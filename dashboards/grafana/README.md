@@ -57,8 +57,9 @@ It cannot measure remaining energy or state of charge. Solar input, load,
 battery chemistry and temperature can change the estimate.
 Projections are displayed in days. The axis is linear up to one day, then
 logarithmically compressed so near-flat trends do not hide shorter projections. Long
-projections remain visible. Reported and smoothed voltage share each peer’s
-colour across the voltage, trend and projection graphs.
+projections remain visible. Colours are assigned from each series name, so a
+repeater keeps one colour across the smoothed voltage and trend graphs. Reported
+voltage is a thin neutral line. Colours need no per-repeater setup.
 
 ## Import and select a node
 

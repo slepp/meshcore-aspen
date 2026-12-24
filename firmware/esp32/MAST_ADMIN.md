@@ -20,7 +20,7 @@ SLOT FILE` installs into slot `0` or `1`. A new slot stays disabled until
 saved independently of bot command sources and role identities.
 
 For a native shared-room frontend, see [Shared rooms](#shared-rooms) below and the
-[configuration and command table](../../services/shared-room/NATIVE.md#configure-the-generic-image).
+[configuration and command table](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md#configure-the-generic-image).
 `cloudroom config status` shows the saved selection; `cloudroom status` shows
 running WSS connections. Credential uploads require encrypted Management RF;
 `cloudroom config retain` can save an existing private provider over RF or Web

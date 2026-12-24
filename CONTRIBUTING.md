@@ -61,6 +61,7 @@ an in-memory radio and network fixture, not a connected node.
 | `firmware/remote-radio/esp32` | ESP32 roles connected to a separate WiFi modem |
 | `cmd`, `internal` | Go host services, protocol implementations and checks; the Python chat CLI also lives under `cmd` |
 | `hosts/willow` | Experimental Willow host, Base companion, MQTT broker, dashboard and compatibility checks |
+| `services/shared-room` | Pinned [aspen-shared-room](https://github.com/slepp/aspen-shared-room) Worker, a Git submodule used by the terminal client and shared-room checks |
 | `tools/hardware` | Operator administration, selected-device checks and update workflows |
 | `test_support` | Native seams, protocol fixtures and hardware test runners |
 | `packaging` | Host service units and host backup/restore tool |

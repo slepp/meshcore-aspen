@@ -43,7 +43,7 @@ trusted companion public key. Each on-device identity is generated locally
 after valid setup.
 One external KISS connection on port 8001 supports multiple logical MKISS
 ports; two companion clients and two live dashboard viewers remain available.
-The [shared-room guide](../../services/shared-room/NATIVE.md) covers joining,
+The [shared-room guide](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md) covers joining,
 creating and converting rooms, plus private aliases, CA and token configuration.
 Shared rooms stay off until you join or create one.
 
@@ -212,7 +212,7 @@ For a local source build, set `APP` to the absolute
 `.tmp/public-aspen-setup-validation/.pio/build/public_aspen` directory instead.
 To include configured room frontends on first boot, append
 `--cloudroom-profile "$HOME/.config/aspen-private/cloudroom.json"` using the
-[private JSON format](../../services/shared-room/NATIVE.md#configure-the-generic-image).
+[private JSON format](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md#configure-the-generic-image).
 Keep that file mode 0600 in the same owner-only directory. The application
 image remains generic.
 
@@ -343,7 +343,7 @@ cloudroom result
 The room's owner supplies the code and host with `cloudroom invite`. The node
 saves the room and restarts 10 seconds later. `cloudroom create` makes a new
 room across your nodes, and `cloudroom convert` shares the room this node
-already serves; see [shared rooms on an Aspen node](../../services/shared-room/NATIVE.md#join-create-or-convert-a-room).
+already serves; see [shared rooms on an Aspen node](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md#join-create-or-convert-a-room).
 The node needs a trusted clock first: send `get sntp.server` and wait for SNTP.
 
 ## Move an initialized private build to a generic application

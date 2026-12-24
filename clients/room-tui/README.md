@@ -55,7 +55,7 @@ come from signed adverts verified by the Worker; repeated names remain separate
 full-key identities. **Saved** means the service stored the post in room history.
 Check its RF and recipient-ACK status for radio delivery. F2 shows full delivery
 details and message sequence numbers.
-[Account setup and the shared API](../../services/shared-room/WEB.md)
+[Account setup and the shared API](https://github.com/slepp/aspen-shared-room/blob/main/WEB.md)
 also apply to this client.
 
 Message status separates **Saved**, RF queueing, confirmed or uncertain
@@ -64,7 +64,7 @@ budget. Recipient ACKs confirm reception after transmission. The active
 channel refreshes its latest 100 messages' status every five seconds; older
 pages show status when loaded. If the retry budget is exhausted, a late ACK
 still completes delivery, or the companion can rejoin to request history
-again. [RF status and count meanings](../../services/shared-room/WEB.md#writing-and-reconnecting)
+again. [RF status and count meanings](https://github.com/slepp/aspen-shared-room/blob/main/WEB.md#writing-and-reconnecting)
 also cover multiple room aliases and history saved before ACK tracking.
 
 | Key | Action |
@@ -111,8 +111,8 @@ To use another account or device:
 ```
 
 `YOUR_ROOM_WORKER` is a Worker you deploy with browser accounts configured
-([self-hosting](../../services/shared-room/SELF_HOSTING.md) for the Worker,
-[WEB.md](../../services/shared-room/WEB.md) for accounts). Rooms made with
+([self-hosting](https://github.com/slepp/aspen-shared-room/blob/main/SELF_HOSTING.md) for the Worker,
+[WEB.md](https://github.com/slepp/aspen-shared-room/blob/main/WEB.md) for accounts). Rooms made with
 `cloudroom` commands are radio-only and do not appear in this client.
 
 Drafts save as you type. Before sending, the client saves a UUID, author and
@@ -140,7 +140,9 @@ the original device's drafts.
 
 ```sh
 go test -race ./...
-# Requires the existing services/shared-room npm dependencies and Python 3.
+# Requires Node.js 22 or newer and Python 3. Run from clients/room-tui.
+git -C ../.. submodule update --init services/shared-room
+npm --prefix ../../services/shared-room ci
 node test/worker.mjs
 ```
 
@@ -151,6 +153,7 @@ restart through a PTY. It also waits for a real Worker alarm to retry native
 history after a missing ACK, without another client request. It uses no
 production credentials and sends nothing
 over RF. It removes its local Worker state and test binary on completion.
-`npm run test:browser` in `services/shared-room` also registers and authenticates
+`ROOM_TUI_DIR="$PWD/../../clients/room-tui" npm run test:browser` in
+`services/shared-room` also registers and authenticates
 a local Chrome virtual passkey, approves distinct browser and TUI keys, and
 drives the real TUI through QR/code approval, posting, resize and restart.

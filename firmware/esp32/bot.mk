@@ -133,7 +133,8 @@ bot-source-set-test:
 .PHONY: bot-prepare-phy
 bot-prepare-phy:
 	$(MAKE) -C $(ROOT) native-test-deps
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 .PHONY: operator-radio-adverts operator-radio-contact operator-radio-recover-companion operator-radio-dm
 .PHONY: operator-radio-isolated-adverts operator-radio-isolated-dm operator-radio-learn-contact
 operator-radio-adverts operator-radio-contact operator-radio-recover-companion operator-radio-dm operator-radio-isolated-adverts operator-radio-isolated-dm operator-radio-learn-contact:
@@ -375,6 +376,11 @@ BOT_HOST_PACKET_SOURCES := $(ROOT)/internal/nativebot/PacketPrograms.cpp ../runt
 BOT_HOST_NETWORK_FLAGS = -DONCHIP_BOT_HTTPS=1 -DONCHIP_BOT_NATIVE_HTTPS=1 -I. -I$(BOT_JSON_INCLUDE)
 BOT_HOST_ADMIN_FLAGS = $(BOT_FLAGS) -DMESHCORE_HOST_BOT_SOURCE=1 -DMESHCORE_MAST_ADMIN=1 $(BOT_HOST_NETWORK_FLAGS)
 BOT_HOST_PREPARE ?= bot-prepare
+# The Willow builder supplies its own staged sources and PHY objects.
+ifneq ($(BOT_HOST_PREPARE),)
+$(BOT_HOST_WORKER_SOURCES): | prepare
+$(PHY_BUILD)/Identity.o $(PHY_BUILD)/Utils.o: | bot-prepare-phy
+endif
 $(BOT_BUILD)/host-worker.o $(BOT_BUILD)/host-mast-source.o: | $(BOT_HOST_PREPARE)
 $(BOT_BUILD)/host-worker.o: $(ROOT)/internal/nativebot/worker.cpp $(ROOT)/internal/nativebot/NativeClock.h \
 		$(ROOT)/internal/nativebot/SavedContacts.h \
@@ -517,7 +523,8 @@ bot-kv-native-test: prepare bot-lua bot-prepare-phy
 		$(PHY_BUILD)/Utils.o $(PHY_BUILD)/crypto/*.o -lm -o $(BOT_BUILD)/bot-kv-native
 	$(BOT_BUILD)/bot-kv-native $(BOT_STATE_ROOT)
 bot-storage-test: prepare bot-lua bot-prepare-phy
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	$(CXX) $(BOT_FLAGS) -DONCHIP_CLOCK_BUILD_EPOCH=1767225600u \
 		-I. -Itests/seams -I$(ROOT)/test_support/phy_parity/seams \
 		-I$(UPSTREAM)/src -I$(NATIVE) -I$(BOT_LUA_NATIVE) \
@@ -563,7 +570,8 @@ network-dns-test:
 	$(BOT_BUILD)/network-dns
 .PHONY: bot-https-device-test
 bot-https-device-test: prepare network-dns-test
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(BOT_BUILD)
 	$(CXX) $(BOT_FLAGS) -DONCHIP_BOT_HTTPS=1 \
 		-I. -Itests/seams -I$(ROOT)/test_support/phy_parity/seams -I$(BUILD)/src \
@@ -600,7 +608,8 @@ bot-https-build:
 BOT_JSON_INCLUDE ?= $(HOME)/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32s3/include/json/cJSON
 BOT_JSON_LIBS ?= -l:libcjson.so.1
 bot-network-test: prepare
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(BOT_BUILD)
 	$(CXX) $(BOT_FLAGS) -DONCHIP_BOT_HTTPS=1 \
 		-I. -Itests/seams -I$(ROOT)/test_support/phy_parity/seams \
@@ -617,7 +626,8 @@ bot-https-test: prepare bot-lua bot-network-test
 		$(BOT_LUA_OBJECTS) $(PHY_BUILD)/crypto/*.o $(BOT_JSON_LIBS) -lm -o $(BOT_BUILD)/bot-https
 	$(BOT_BUILD)/bot-https
 bot-https-worker-test: prepare bot-lua bot-prepare-phy
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	$(CXX) $(BOT_FLAGS) -DONCHIP_BOT_HTTPS=1 \
 		-I. -Itests/seams -I$(ROOT)/test_support/phy_parity/seams \
 		-I$(UPSTREAM)/src -I$(NATIVE) -I$(BOT_LUA_NATIVE) -I$(BOT_JSON_INCLUDE) \
@@ -631,7 +641,8 @@ ifeq ($(ONCHIP_BOT_WASM),1)
 bot-https-worker-test: bot-wasm-examples
 endif
 bot-https-tls-test: prepare bot-lua
-	$(PHY_MAKE) prepare $(PHY_BUILD)/combined
+	$(PHY_MAKE) prepare
+	$(PHY_MAKE) $(PHY_BUILD)/combined
 	@mkdir -p $(BOT_BUILD)
 	cd $(ROOT) && TMPDIR=$(ROOT)/.tmp go build -trimpath -buildvcs=false -o $(BOT_BUILD)/bot-service ./cmd/meshcore-bot-service
 	$(CXX) $(BOT_FLAGS) -DONCHIP_BOT_HTTPS=1 \

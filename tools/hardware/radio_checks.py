@@ -397,7 +397,7 @@ def dm(isolated=False, retry_discovery=False):
             evidence["dm_requested"] = True
             evidence["outcome"] = "DM outcome unknown; do not replay"
             write_record(DIRECTORY / name, evidence)
-            text = b"Hello from the MeshCore lab on 912.525 MHz. This is the invited test DM."
+            text = b"Hello from the MeshCore lab. This is the invited test DM."
             frame = b"\x02\0\0" + struct.pack("<I", int(time.time())) + dm_target()[:6] + text
             sent = sent_reply(client.command(frame))
             evidence["dm_admission"] = sent

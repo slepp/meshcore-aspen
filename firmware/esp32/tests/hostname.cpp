@@ -8,10 +8,10 @@
 
 int main() {
   using radio_network::formatHostname;
-  const uint8_t mac[6] = {0x20, 0x6e, 0xf1, 0x88, 0x07, 0xb0};
+  const uint8_t mac[6] = {0x00, 0x00, 0x5e, 0x00, 0x53, 0x01};
   char out[radio_network::HostnameCapacity];
 
-  assert(formatHostname("aspen", mac, false, out, sizeof(out)) && !strcmp(out, "aspen-8807b0"));
+  assert(formatHostname("aspen", mac, false, out, sizeof(out)) && !strcmp(out, "aspen-005301"));
   assert(formatHostname("aspen", mac, true, out, sizeof(out)) && !strcmp(out, "aspen"));
   const uint8_t edge[6] = {0, 0, 0, 0x0a, 0xff, 0x00};
   assert(formatHostname("Field-Node", edge, false, out, sizeof(out)) &&

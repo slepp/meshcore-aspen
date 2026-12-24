@@ -45,7 +45,7 @@ setup ZIP and operator seed outside public source and downloads.
    **Custom Firmware** in the MeshCore flasher and flash over USB.
 4. Open `http://aspen-XXXXXX.local/admin`, where `XXXXXX` is the last six hex
    digits of the board's WiFi MAC address. The USB boot log prints the exact
-   name (`WiFi hostname: aspen-8807b0`), and your router lists it with the DHCP
+   name (`WiFi hostname: aspen-005301`), and your router lists it with the DHCP
    address, which also works. Sign in and check the radio profile and ready roles.
 5. In the MeshCore app, choose **Connect → WiFi**, enter the node's address and
    port **5000**, and skip radio setup. Send an advert, then a private `!ping`
@@ -88,8 +88,8 @@ separate WiFi modem. Both use the same shared-radio protocol.
   [Grafana dashboards](dashboards/grafana/README.md).
 - **Share a room across your nodes:** send `cloudroom join`, `create` or
   `convert` from the companion app and any Aspen node with WiFi serves the same
-  room ([shared rooms](services/shared-room/NATIVE.md)). Use the hosted service
-  or [deploy your own](services/shared-room/SELF_HOSTING.md) in one command.
+  room ([shared rooms](https://github.com/slepp/aspen-shared-room/blob/main/NATIVE.md)). Use the hosted service
+  or [deploy your own](https://github.com/slepp/aspen-shared-room/blob/main/SELF_HOSTING.md) in one command.
 - **Share room history:** [Aspen Rooms](https://aspen.ve6slp.ca) connects browser
   and [terminal clients](clients/room-tui/README.md) with radio frontends through
   a shared room service.

@@ -76,8 +76,8 @@ set af 2
 set dutycycle 50
 set advert.interval 60
 set flood.advert.interval 3
-set lat 53.5461
-set lon -113.4938
+set lat 45.4215
+set lon -75.6972
 gps advert prefs
 ```
 

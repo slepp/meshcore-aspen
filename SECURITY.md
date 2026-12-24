@@ -27,7 +27,7 @@ The hosted shared-room service (`aspen.ve6slp.ca`) is in scope for security
 reports, including code redemption, key custody and quota bypass. A Worker you
 deploy yourself is yours to operate; report flaws in the shared Worker source
 here. The service operator can read and send as every room it hosts
-([room-key custody](services/shared-room/TRUST.md#hosted-rooms)). Do not probe
+([room-key custody](https://github.com/slepp/aspen-shared-room/blob/main/TRUST.md#hosted-rooms)). Do not probe
 the hosted service beyond a single `cloudroom probe` and your own rooms.
 
 Configure independent administrator credentials and owner keys before

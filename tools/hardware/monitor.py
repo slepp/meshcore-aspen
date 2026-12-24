@@ -88,7 +88,7 @@ def monitor():
     DIRECTORY.mkdir(mode=0o700, exist_ok=True)
     initial = snapshot(dashboard())
     if not field_phy(initial):
-        raise ValueError("Refusing field monitor before the authorized 912.525 lab commissioning")
+        raise ValueError("Refusing field monitor outside the active radio profile")
     start = time.monotonic()
     started_at = utc_now()
     name = "monitor-" + str(time.time_ns())

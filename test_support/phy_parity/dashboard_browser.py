@@ -38,22 +38,22 @@ expected["kiss"]["connected"] = 0
 expected["kiss"]["clients"] = []
 expected["companion"] = {
     "listening": True, "port": 5000, "connected": 2, "capacity": 2, "rejected": 3,
-    "clients": [{"slot": i, "address": "10.16.1.95", "port": 34922 + i,
+    "clients": [{"slot": i, "address": "192.0.2.95", "port": 34922 + i,
                  "generation": i + 1, "protocol_version": 13, "app_started": True,
                  "app_name": "<meshcore-link>" if i == 0 else "MeshCore iOS"}
                 for i in range(2)],
 }
 expected["packet_reports"] = [{"slot": 0, "name": "repeater_snr",
     "fields": ["samples", "heard_total", "mean_db", "p95_db", "rssi_mean_dbm", "last_seen_ms", "window", "last_seen_utc"],
-    "rows": [{"label": "D12600", "values": [256, 400, -2.25, 4.5, -91.5, 100, 256, 1791500000]}]}]
+    "rows": [{"label": "D1C3D4", "values": [256, 400, -2.25, 4.5, -91.5, 100, 256, 1791500000]}]}]
 expected["contacts"] = {
     "capacity": 32, "total": 40, "truncated": True,
-    "items": [{"public_key": "b726" + "00" * 30, "name": "SLP AR1", "type": 2}],
+    "items": [{"public_key": "b7f6" + "00" * 30, "name": "Hilltop", "type": 2}],
 }
 expected["history"]["events"].insert(0, {
     **expected["history"]["events"][0],
     "sequence": 1000, "direction": "rx", "length": 30,
-    "preview_hex": "014456000700d726b726559aed2005",
+    "preview_hex": "014456000700d7e5b7f6559aed2005",
     "preview_truncated": True, "rssi_dbm": -57, "snr_db": 12.25,
 })
 status = json.dumps(expected).encode()
@@ -162,13 +162,13 @@ try:
             assert decode
             decoded = html.unescape(re.sub(r'<[^>]+>', '', decode[1]))
             assert "Request / Flood / v0 / encrypted" in decoded
-            assert "Path 4 × 2 B: 5600 → 0700 → d726 → b726 (SLP AR1?)" in decoded
+            assert "Path 4 × 2 B: 5600 → 0700 → d7e5 → b7f6 (Hilltop?)" in decoded
             assert "src 9a → dst 55" in decoded
             assert '<details><summary>Bytes' in decode[1] and '<details open' not in decode[1]
             assert "Companion contacts: 1 of 40 (incomplete)." in dom
             assert 'id="companion-count" class="number warning">2 / 2</p>' in dom
             assert "Full: new connections are rejected." in dom
-            assert "10.16.1.95:34922" in dom and "&lt;meshcore-link&gt;" in dom
+            assert "192.0.2.95:34922" in dom and "&lt;meshcore-link&gt;" in dom
             assert "Nearby repeaters" in dom and ">D1</td>" in dom
             assert "-2.25 dB" in dom and "4.5 dB" in dom and "256 / 256" in dom
             assert "No connected KISS clients." in dom

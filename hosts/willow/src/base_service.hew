@@ -655,6 +655,9 @@ pub fn run(config_path: string, lock_fd: i32, locked_root: string, selected_port
                 }
             }
         }
+        // Client commands can block before the modem read. Start the hold
+        // when the frames arrive so that time never shortens an RF delay.
+        let received_at = listener.now();
         for frame in source_frames {
             let measured = probe.response(frame, now).expect("physical measurement response");
             if measured {
@@ -715,7 +718,7 @@ pub fn run(config_path: string, lock_fd: i32, locked_root: string, selected_port
                     }
                 }
             }
-            for reception in receivers.feed(frame, now).expect("RF metadata") {
+            for reception in receivers.feed(frame, received_at).expect("RF metadata") {
                 let local = reception.metadata.len() == 9 && reception.metadata[8] == 1;
                 let snr = if local {
                     -128
@@ -735,7 +738,7 @@ pub fn run(config_path: string, lock_fd: i32, locked_root: string, selected_port
                 } else {
                     0.0
                 };
-                let batch = rf.ingress(reception.raw, snr, rssi, signal, score_snr, wall, now).expect("received packet");
+                let batch = rf.ingress(reception.raw, snr, rssi, signal, score_snr, wall, received_at).expect("received packet");
                 rx_wake = batch.next_rx;
                 clients = dispatch(owner, clients, batch.events, now);
                 for tx in batch.transmissions {
@@ -745,8 +748,8 @@ pub fn run(config_path: string, lock_fd: i32, locked_root: string, selected_port
                 }
             }
         }
-        for reception in receivers.flush(now).expect("RF pending metadata") {
-            let batch = rf.ingress(reception.raw, 0, 0, false, 0.0, wall, now).expect("packet without signal metadata");
+        for reception in receivers.flush(received_at).expect("RF pending metadata") {
+            let batch = rf.ingress(reception.raw, 0, 0, false, 0.0, wall, received_at).expect("packet without signal metadata");
             rx_wake = batch.next_rx;
             clients = dispatch(owner, clients, batch.events, now);
             for tx in batch.transmissions {

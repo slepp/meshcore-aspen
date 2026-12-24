@@ -348,14 +348,14 @@ static void packetReports() {
   s.radio.packet_report_available[0] = true;
   report.version = MP_REPORT_VERSION; report.row_count = 3; report.field_count = 2;
   strcpy(report.name, "repeater_snr"); strcpy(report.fields[0], "mean_db"); strcpy(report.fields[1], "p95_db");
-  for (unsigned i = 0; i < 3; ++i) { snprintf(report.rows[i].label, MP_REPORT_NAME, "D126%02u", i); report.rows[i].values[0] = -2.25; report.rows[i].values[1] = 4.5; }
+  for (unsigned i = 0; i < 3; ++i) { snprintf(report.rows[i].label, MP_REPORT_NAME, "D1C3%02u", i); report.rows[i].values[0] = -2.25; report.rows[i].values[1] = 4.5; }
   char body[TelemetryBodyLimit + 1];
   unsigned emitted = 0;
   for (unsigned i = 0; i < 6; ++i) {
     s.packetReportCursor = i;
     assert(encodeTelemetry(s, "device", "Aspen", {}, body, sizeof(body), &emitted));
     assert(emitted == 3);
-    char expected[80]; snprintf(expected, sizeof(expected), "label=D126%02u mean_db=-2.25,p95_db=4.5", i % 3);
+    char expected[80]; snprintf(expected, sizeof(expected), "label=D1C3%02u mean_db=-2.25,p95_db=4.5", i % 3);
     assert(strstr(body, expected));
     assert(std::string(body).find(expected) == std::string(body).find("meshcore_packet") +
            strlen("meshcore_packet,device=device,slot=0,report=repeater_snr,"));
@@ -373,7 +373,7 @@ static void packetReports() {
     s.packetReportCursor = cursor.select(successes);
     assert(encodeTelemetry(s, "device", "Aspen", {}, body, one + 1, &emitted) == one);
     assert(emitted == 1);
-    char expected[40]; snprintf(expected, sizeof(expected), "label=D126%02u ", successes % 3);
+    char expected[40]; snprintf(expected, sizeof(expected), "label=D1C3%02u ", successes % 3);
     assert(strstr(body, expected));
     cursor.encoded(emitted);
     assert(cursor.select(successes) == s.packetReportCursor); // Failed/pending upload retries its position.
@@ -382,7 +382,7 @@ static void packetReports() {
   const char *fields[] = {"mean_db", "p95_db", "rssi_mean_dbm", "samples", "window", "heard_total", "last_seen_ms", "last_seen_utc"};
   for (unsigned f = 0; f < 8; ++f) strcpy(report.fields[f], fields[f]);
   for (unsigned i = 0; i < 16; ++i) {
-    snprintf(report.rows[i].label, MP_REPORT_NAME, "D126%02u", i);
+    snprintf(report.rows[i].label, MP_REPORT_NAME, "D1C3%02u", i);
     const double values[] = {-2.25, 4.5, -93.75, 256, 256, 123456, 12345678, 1800000000};
     for (unsigned f = 0; f < 8; ++f) report.rows[i].values[f] = values[f];
   }
@@ -403,7 +403,7 @@ static void packetReports() {
     const size_t size = encodeTelemetry(s, "device", "Aspen", {}, body, sizeof(body), &emitted);
     assert(size && size <= TelemetryBodyLimit && body[size - 1] == '\n' && emitted && emitted < 32);
     unsigned slot = (total % 32) / 16, row = total % 16;
-    char expected[96]; snprintf(expected, sizeof(expected), "slot=%u,report=repeater_snr,label=D126%02u ", slot, row);
+    char expected[96]; snprintf(expected, sizeof(expected), "slot=%u,report=repeater_snr,label=D1C3%02u ", slot, row);
     assert(strstr(body, expected));
     bounded.encoded(emitted);
     total += emitted;

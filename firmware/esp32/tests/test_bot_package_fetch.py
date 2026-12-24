@@ -15,6 +15,8 @@ from tools.hardware import admin as mast_cli
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
+FETCH_REPLY = ("Owner GET JSON=2048; Package GET alias=package raw=1..32768 "
+               "type=text/plain|application/octet-stream|application/x-lua SHA256=source")
 
 
 class PackageFetchTests(unittest.TestCase):
@@ -40,7 +42,7 @@ class PackageFetchTests(unittest.TestCase):
             def command(self, command):
                 calls.append(command)
                 if command == "source api fetch":
-                    return mast_cli.PACKAGE_FETCH_API
+                    return FETCH_REPLY
                 if command == "source api package":
                     return ("Package runtime=lua-5.5.1 api=named-commands-v1 "
                             "caps=events,kv,kv.atomic,mesh,modules,reminders,timers,utilities")
@@ -76,7 +78,7 @@ class PackageFetchTests(unittest.TestCase):
             def command(self, command):
                 calls.append(command)
                 if command == "source api fetch":
-                    return mast_cli.PACKAGE_FETCH_API
+                    return FETCH_REPLY
                 if command == "source hash":
                     return "SHA256 " + "00" * 32 + " gen=1"
                 if command.startswith("source fetch "):
@@ -132,7 +134,7 @@ class PackageFetchTests(unittest.TestCase):
                 command = body.decode("ascii")
                 state["commands"].append(command)
                 if command == "source api fetch":
-                    self.reply(mast_cli.PACKAGE_FETCH_API)
+                    self.reply(FETCH_REPLY)
                 elif command == "source hash":
                     digest = expected if state["activated"] else "00" * 32
                     generation = 5 if state["activated"] else 4

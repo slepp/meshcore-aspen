@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.hardware.esp32_device import ROOT, status, DIRECTORY
+from tools.hardware.esp32_device import active_profile, phy_text, ROOT, status, DIRECTORY
 from tools.hardware.admin import checked
 from tools.hardware.wifi_checks import web, config_get
 
@@ -53,7 +53,7 @@ def main():
     client = connect()
     try:
         initial = checked(client, "status")
-        if "roles applied=0 saved=0" not in initial or "PHY=912525000,250000,7,5,2" not in initial:
+        if "roles applied=0 saved=0" not in initial or phy_text() not in initial:
             raise ValueError("Expected baseline lab role mask and PHY")
         source = checked(client, "source hash").split()[1]
         if "connected=1" not in checked(client, "wifi status"):
@@ -76,7 +76,7 @@ def main():
         keys = [role["public_key"] for role in state["roles"] if role.get("public_key")]
         if len(set(keys)) != len(keys):
             raise ValueError("Role identities are not distinct")
-        if config_get()["frequency_hz"] != 912525000:
+        if config_get()["frequency_hz"] != active_profile()[0]:
             raise ValueError("KISS effective PHY mismatch")
         print("PASS real-LAN repeater/room/companion/management/bot ready with distinct keys; KISS CONFIG responds", flush=True)
         flashed = True

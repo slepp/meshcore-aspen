@@ -10,7 +10,7 @@ The example uses the shared report text formatter and bounded decimal helper;
 use firmware that supports `report:format(...)` and `tostring(number, places)`.
 
 Use any case-insensitive hex prefix of one to six digits: `!snr d1` can match
-`D12600`. A single match shows its measurements and last-heard age. Multiple
+`D1C3D4`. A single match shows its measurements and last-heard age. Multiple
 matches are all included when their compact measurements fit the reply;
 otherwise the bot asks for a longer prefix. Matching searches the reported
 hops, including their original one-, two- or three-byte labels.
@@ -48,7 +48,7 @@ supported. Direct routes contain remaining destinations rather than a reliable
 transmitter identity, so direct routes and empty paths are excluded. Local
 reflection and generated packets are excluded too.
 
-Prefixes retain their width: `D1` and `D12600` are separate buckets. Prefixes can
+Prefixes retain their width: `D1` and `D1C3D4` are separate buckets. Prefixes can
 collide and do not authenticate a repeater identity. Packets from a moving
 forwarder can enter a bucket; the radio cannot determine whether it is stationary.
 
@@ -84,7 +84,7 @@ dashboard's default 20-minute hold also covers those receivers. The fields becom
 - `meshcore_packet_samples`, `meshcore_packet_window`, `meshcore_packet_heard_total`
 - `meshcore_packet_last_seen_ms`, `meshcore_packet_last_seen_utc`
 
-Filter by `report="repeater_snr"` and `label="D12600"`. Upload time is the metric
+Filter by `report="repeater_snr"` and `label="D1C3D4"`. Upload time is the metric
 timestamp; `last_seen_utc` is the last RF observation time when the radio's clock
 was trusted, otherwise zero. Use it to distinguish a quiet link from fresh data.
 
