@@ -1329,6 +1329,28 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         self.assertIn((2, 1), pauses)
         self.assertNotIn((4, 1), pauses)
 
+    def test_slow_route_yields_between_parts_then_resumes_pairs_on_fast_forwards(self):
+        radio = MagicMock(forward_samples=deque([.48] * 8, maxlen=8))
+        pacing = mast_cli.RelayPacing()
+        listen = radio.yield_to_traffic
+        with patch.object(mast_cli.secrets, "randbelow", return_value=150):
+            pacing.yield_channel(radio, True)
+            pacing.yield_channel(radio, True)
+            self.assertEqual(listen.call_count, 2)
+            normal, quiet = listen.call_args.args
+            self.assertGreater(quiet, .48)
+            pacing.yield_channel(radio, False)
+            self.assertGreater(listen.call_args.args[0], 0)
+            self.assertLess(listen.call_args.args[0], normal)
+
+            radio.forward_samples.extend([.12] * 7 + [1.5])
+            listen.reset_mock()
+            pacing.yield_channel(radio, True)
+            listen.assert_not_called()
+            pacing.yield_channel(radio, True)
+            listen.assert_called_once()
+            self.assertLess(listen.call_args.args[0], normal)
+
     def test_relay_silence_adds_bounded_backoff_and_a_forward_resets_it(self):
         radio = MagicMock(forward_samples=deque([.12] * 8))
         pacing = mast_cli.RelayPacing()
@@ -1352,6 +1374,7 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
             radio.forward_samples.extend([3.] * 8)
             pacing.yield_channel(radio, False)
             self.assertLessEqual(sleep.call_args.args[0], 2)
+            radio.forward_samples.extend([.12] * 8)
             sleep.reset_mock()
             pacing.yield_channel(radio, True)
             pacing.yield_channel(radio, False)
@@ -1379,7 +1402,8 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         identifier = hashlib.sha256(payload).hexdigest()[:16]
         for kind, command in (("lua", "source status"), ("wasm", "source wasm status")):
             radio = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
-            radio.exchange = MagicMock()
+            radio.forward_samples = deque([.12])
+            radio.exchange = MagicMock(return_value=True)
             radio.command = MagicMock(side_effect=[
                 TimeoutError(), f"gen=1 upload={identifier} next=64/65 state=active; uploading"])
             pacing = mast_cli.RelayPacing()

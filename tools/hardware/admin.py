@@ -697,24 +697,26 @@ class RelayPacing:
         if forwarded is None:
             return
         self.unheard = 0 if forwarded else min(3, self.unheard + 1)
-        # Every part already waits for its forward. Yield after a pair on
-        # clean routes and after every part during recovery.
-        self.burst += 1
-        if self.burst < 2 and forwarded and not self.repair and self.cells == 64:
-            return
-        self.burst = 0
         samples = sorted(client.forward_samples)
         typical = samples[len(samples) // 2] if samples else .15
-        gap = min(.8, max(.28, typical * 1.6))
-        gap *= 1.4 if self.repair or self.cells < 64 else 2
+        # Keep a clean burst within roughly half a second of relay work.
+        # On slower paths split the same listening budget across both parts.
+        fast = typical < .25
+        recovery = self.repair or self.cells < 64
+        self.burst += 1
+        if self.burst < 2 and forwarded and not recovery and fast:
+            return
+        gap = min(1.3, max(.28, typical * 1.6))
+        gap *= 1.4 if recovery else self.burst
+        self.burst = 0
         if self.unheard:
-            # The forward timeout already provided one pause. Repeated
-            # silence can mean a busy relay, even on a fast local PHY.
-            gap *= self.unheard - 1
+            # The timeout already gave the relay a turn. On a slow route
+            # allow time for a competing packet's reply as well.
+            gap *= self.unheard - 1 if fast else .5 * self.unheard
         # Vary the phase against periodic adverts and other uploaders.
         if gap:
             client.yield_to_traffic(min(2., gap * (.85 + secrets.randbelow(301) / 1000)),
-                                    min(.5, max(.18, typical * 1.5)))
+                                    min(.8, max(.18, typical * 1.5)))
 
 
 def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None, source_cells=None,

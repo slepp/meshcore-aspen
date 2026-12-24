@@ -294,13 +294,15 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
   plus 50 ms, with a minimum of 350 ms and a maximum of four seconds.
   A missed forward contributes no timing sample. Only the receiver’s bitmap
   determines which cells to resend.
-* On a repeated route the uploader leaves a gap after each pair of packets.
-  It varies the gap with recent relay delays and adds jitter to avoid
-  synchronizing with periodic traffic. A missed forward already incurs the
-  forward timeout. Consecutive misses add backoff. If the gateway reports
-  other KISS data during the gap, the client allows an extra 180–500 ms
-  for a reply. The pause ends after at most two seconds, even on a busy
-  channel. Modem status frames do not extend it.
+* On a repeated route the uploader pauses after each packet when the upper
+  median of the last eight matching forward delays reaches 250 ms. Below
+  that threshold it can send pairs, with a longer pause after the second
+  packet. The client varies the pause with relay delays and adds jitter
+  to avoid synchronizing with periodic traffic. On slower routes it leaves
+  a shorter gap after the first forward timeout. Consecutive misses add
+  backoff. If the gateway reports other KISS data during the gap, the client
+  allows 180–800 ms for a reply. The pause ends after at most two seconds,
+  even on a busy channel. Modem status frames do not extend it.
 * During repair the uploader yields after each packet. A bitmap missing
   at least half the window, a full resend or an unresolved receipt timeout
   limits the next window to 32 cells. One clean window restores the 64-cell
