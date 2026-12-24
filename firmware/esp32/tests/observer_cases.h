@@ -24,6 +24,11 @@ struct ObserverTest {
     assert(psram_test::contains(observer.storage->pending));
     assert(psram_test::contains(observer.storage->latest));
     assert(psram_test::contains(observer.storage->published));
+    assert(psram_test::contains(&observer.storage->event));
+    assert(psram_test::contains(&observer.storage->snapshot));
+    assert(psram_test::contains(observer.storage->hex));
+    assert(psram_test::contains(observer.storage->source));
+    assert(psram_test::contains(observer.storage->envelope));
     assert(!psram_test::contains(&observer.connected));
   }
   static void service(Observer &observer) { observer.service(); }
@@ -417,6 +422,13 @@ static void observer_and_dashboard(const char *outputPath) {
   assert(largeTx.find("\"source\":{\"role\":\"repeater\"") !=
          std::string::npos);
   assert(largeTx.find("\"path_hop_count\":63}") != std::string::npos);
+  // Reuse the same workspace for a short reception after a long transmission.
+  const uint8_t shortRx[] = {0x0d, 0};
+  observer.packet(shortRx, sizeof(shortRx), false, 0, -85, 2);
+  onchip::ObserverTest::service(observer);
+  const auto &shortJson = mqtt_test::messages.back().data;
+  assert(shortJson.find("\"source\":null,\"raw_packet_hex\":\"0d00\",\"raw\":\"0d00\"") != std::string::npos);
+  assert(shortJson.find("\"path_hop_count\":0}") != std::string::npos);
   assert(onchip::ObserverTest::epoch(observer, onchip::ObserverTest::sampleAt(observer) - 1) == 0);
   onchip::ObserverTest::connect(observer, false);
   observer.dashboardStatus(current);

@@ -82,11 +82,13 @@ remain internal. Queue capacities, frame limits and session-renewal behavior
 are unchanged. Allocation happens after PSRAM initialization; failure stops
 radio startup, without falling back to internal RAM.
 
-An enabled observer allocates 12,760 bytes in PSRAM for its MQTT settings, JSON
-workspace, pending transmit attributions and role snapshots, including when MQTT
-is unconfigured. Its atomics and FreeRTOS queues remain internal. Failure leaves
-the observer faulted without stopping the native roles. A disabled observer needs
-no payload allocation.
+An enabled observer keeps its MQTT settings, pending transmit attributions,
+role snapshots and JSON workspace in PSRAM, including when MQTT is unconfigured.
+The MQTT worker also uses PSRAM for the event and role snapshot it receives
+from the queues and for packet formatting. Its 8 KiB task stack, atomics and
+FreeRTOS queues remain internal. If PSRAM allocation fails, the observer reports
+a fault and the native roles keep running. A disabled observer needs no payload
+allocation.
 
 Each role radio (repeater, room, companion, command bot and cloud room) keeps a
 2,800-byte receive ring and transmit-result queue in PSRAM from the time it

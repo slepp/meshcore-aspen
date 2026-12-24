@@ -41,6 +41,10 @@ class Observer final : public KissPacketObserver {
     char json[3072]{};
     Pending pending[KISS_REQUEST_QUEUE_DEPTH + 1]{};
     Roles latest{}, published{};
+    // Only the MQTT worker reads these queue copies and formats packets.
+    Event event{};
+    Snapshot snapshot{};
+    char hex[511]{}, source[768]{}, envelope[512]{};
   };
   Storage* storage = nullptr;
   RadioDashboard::RoleStatus botSource{};
@@ -60,6 +64,7 @@ class Observer final : public KissPacketObserver {
   mutable std::atomic<uint64_t> acceptedClock{0};
   mutable std::atomic<uint32_t> clockPublicationAt{0};
   std::atomic<uint32_t> loopStackMinimum{UINT32_MAX};
+  std::atomic<uint32_t> workerStackMinimum{0};
   bool stackReported = false;
   static void event(void *, esp_event_base_t, int32_t, void *);
   static void worker(void *);

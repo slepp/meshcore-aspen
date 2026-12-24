@@ -211,6 +211,9 @@ are excluded. Before a state save, the
 storage worker checks the saved role files. Dispatch compares the result
 with the live settings. Changes during readback or a failed check can
 require synchronous storage access.
+After the MQTT observer publishes a packet, `stats observer` reports the
+minimum free worker stack in `stack_min_bytes`. Zero before the first sample
+means no measurement is available.
 Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.

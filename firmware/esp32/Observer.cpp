@@ -449,9 +449,9 @@ bool Observer::publish(const char *topic, const char *json, int size,
 }
 void Observer::statistics(char *reply, size_t capacity) const {
   const int size = snprintf(reply, capacity,
-      "schema=1 scope=observer connected=%u events=%llu dropped=%u publish_errors=%u",
+      "schema=1 scope=observer connected=%u events=%llu dropped=%u publish_errors=%u stack_min_bytes=%u",
       unsigned(connected.load()), static_cast<unsigned long long>(nextSequence.load()),
-      dropped.load(), publicationErrors.load());
+      dropped.load(), publicationErrors.load(), workerStackMinimum.load());
   if (size < 0 || size > 130 || size_t(size) >= capacity)
     snprintf(reply, capacity, "Error: observer stats response exceeds encrypted CLI capacity");
 }
@@ -477,9 +477,9 @@ void Observer::service() {
   auto &json = storage->json;
   auto &latest = storage->latest;
   auto &published = storage->published;
-  Event e;
+  auto &e = storage->event;
   const bool received = xQueueReceive(queue, &e, pdMS_TO_TICKS(100)) == pdTRUE;
-  Snapshot snapshot;
+  auto &snapshot = storage->snapshot;
   bool radioChanged = false;
   if (xQueueReceive(statusQueue, &snapshot, 0) == pdTRUE) {
     memcpy(storage->latest, snapshot.roles, sizeof(storage->latest));
@@ -564,6 +564,9 @@ void Observer::service() {
   if (!received)
     return;
   publishPacket(e);
+#ifdef ARDUINO_ARCH_ESP32
+  workerStackMinimum.store(uxTaskGetStackHighWaterMark(nullptr));
+#endif
 }
 void Observer::publishPacket(const Event &e) {
   const auto &settings = storage->settings;
@@ -587,7 +590,10 @@ void Observer::publishPacket(const Event &e) {
 #endif
     return;
   }
-  char hex[511], signal[96], source[768], envelope[512], timestamp[40];
+  auto &hex = storage->hex;
+  auto &source = storage->source;
+  auto &envelope = storage->envelope;
+  char signal[96], timestamp[40];
   for (unsigned i = 0; i < e.length; ++i)
     snprintf(hex + 2 * i, 3, "%02x", e.raw[i]);
   const bool loopback = !e.tx && e.snr == -32 && e.rssi == 127;
