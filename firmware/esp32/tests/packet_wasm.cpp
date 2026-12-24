@@ -325,11 +325,38 @@ static void repeater_snr() {
   std::sort(samples.begin(), samples.end());
   assert(host.reports.read(0, report) && report.rows[0].values[0] == 256 && report.rows[0].values[1] == 304);
   assert(report.rows[0].values[2] == sum / 1024 && report.rows[0].values[3] == samples[(256 * 95 + 99) / 100 - 1] / 4.0);
+  // A maximal transport flood has a 64-byte path. Count only its last hop.
+  uint8_t frame[Capacity]{};
+  frame[5] = 0x40 | 32;
+  frame[6] = 0xaa; frame[7] = 0xbb;
+  frame[68] = 0xca; frame[69] = 0xfe;
+  uint16_t size = 71;
+  for (unsigned i = 0; i < 2; ++i)
+    assert(pipeline.process(metadata(), frame, size, Capacity) == Decision::Continue);
+  assert(host.reports.read(0, report) && report.row_count == 2);
+  assert(!strcmp(report.rows[1].label, "CAFE") && report.rows[1].values[0] == 2);
+  frame[5] = 0x40 | 33; size = 73;
+  assert(pipeline.process(metadata(), frame, size, Capacity) == Decision::Continue);
+  assert(host.reports.read(0, report) && report.row_count == 2 && report.rows[1].values[0] == 2);
   receive(0xeeeeee, 127); receive(0xeeeeed, -128);
   receive(0xd1, 8, 1); receive(0xd1c3, 12, 2, 0);
   for (unsigned i = 0; i < 24; ++i) for (unsigned j = 0; j < 256 + i; ++j) receive(0x100000 + i, int(j % 80) - 40);
   assert(host.reports.read(0, report) && report.row_count == 16 && !strcmp(report.rows[0].label, "D1C3D4"));
   for (unsigned i = 1; i < report.row_count; ++i) assert(report.rows[i-1].values[1] >= report.rows[i].values[1]);
+  // One repeat changes the leader without disturbing the remaining rows.
+  const auto previous = report;
+  receive(0xd1c3d4, 16);
+  const auto repeatFuel = engine.stats().instructions;
+  assert(host.reports.read(0, report) && report.row_count == previous.row_count);
+  assert(report.rows[0].values[1] == previous.rows[0].values[1] + 1);
+  for (unsigned i = 1; i < report.row_count; ++i)
+    assert(!memcmp(&report.rows[i], &previous.rows[i], sizeof(mp_report_row)));
+  // A tie moves the newly heard hop up one place, including all values.
+  receive(0x100016, 8);
+  assert(host.reports.read(0, report) && !strcmp(report.rows[1].label, "100016"));
+  assert(!strcmp(report.rows[2].label, "100017"));
+  assert(report.rows[1].values[1] == 279 && report.rows[2].values[1] == 279);
+  assert(!memcmp(&report.rows[2], &previous.rows[1], sizeof(mp_report_row)));
   std::ifstream input("../runtime/plugins/examples/snr.lua"); assert(input);
   const std::string plugin{std::istreambuf_iterator<char>(input), {}};
   BotSession bot; BotVmStats stats;
@@ -347,7 +374,16 @@ static void repeater_snr() {
     assert(result.ok && strlen(result.action.text) <= limit);
     return std::string(result.action.text);
   };
-  assert(signalCommand("!snr", report).find("RSSI avg dBm") != std::string::npos);
+  const auto overview = signalCommand("!snr", report);
+  assert(overview.find("RSSI avg dBm") != std::string::npos && overview.find("n=256") != std::string::npos);
+  assert(signalCommand("!rssi", report) == overview);
+  auto pair = report;
+  pair.row_count = 2;
+  pair.rows[1].values[0] = 3;
+  const auto counted = signalCommand("!snr", pair);
+  assert(counted.find("n=256") != std::string::npos && counted.find("n=3") != std::string::npos);
+  const auto compact = signalCommand("!snr", pair, counted.size() - 1);
+  assert(compact.find(pair.rows[1].label) != std::string::npos && compact.find("n=") == std::string::npos);
   const auto detail = signalCommand("!snr D1C3D4", report);
   assert(detail.find("samples 256/256") != std::string::npos && detail.find("RSSI") != std::string::npos);
   for (const char *command : {"!snr d1", "!snr D1", "!snr d1c3d", "!rssi d1c3d4"})
@@ -431,7 +467,7 @@ static void repeater_snr() {
   assert(host.reports.read(0, report) && !memcmp(&before, &report, sizeof(report)) && !pipeline.enabled(1));
   assert(pipeline.enable(1, false));
   assert(pipeline.enable(0, false) && !host.reports.read(0, report));
-  printf("PASS repeater SNR real Wasm ring/P95/final-hop widths/24 peers, shared bot report/!snr, max fuel=%u\n", maxFuel);
+  printf("PASS repeater SNR real Wasm ring/P95/final-hop widths/24 peers, shared bot report/!snr, max fuel=%u, repeat fuel=%u\n", maxFuel, unsigned(repeatFuel));
 }
 int main(int argc, char **argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);

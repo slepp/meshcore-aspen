@@ -16,7 +16,7 @@ static mp_info info;
 static mp_system clock_info;
 static mp_report report;
 static uint8_t order[PEERS];
-static uint8_t path[64], header[6];
+static uint8_t last_hop[3], header;
 static void text(char *out, const char *in) { while ((*out++ = *in++)) {} }
 static int same(const peer *p, const uint8_t *key, unsigned width) {
   if (!p->count || p->width != width) return 0;
@@ -69,20 +69,30 @@ static void sample(peer *p) {
   p->p95 = ((int)p->percentile - 128) / 4.0;
   unsigned index = p - peers, at = 0;
   while (order[at] != index) ++at;
-  for (; at + 1 < PEERS; ++at) order[at] = order[at + 1];
-  at = PEERS - 1;
+  // Only a new or recycled hop can fall in the ranking. A repeat can
+  // move towards the front from its current position, including on ties.
+  if (p->heard == 1) {
+    for (; at + 1 < PEERS; ++at) order[at] = order[at + 1];
+    at = PEERS - 1;
+  }
   while (at && (p->heard >= peers[order[at - 1]].heard || !peers[order[at - 1]].count)) {
     order[at] = order[at - 1]; --at;
   }
   order[at] = index;
 }
 
-static int publish(void) {
+static int publish(const peer *changed) {
+  // A row can be reused only if the same hop occupied it on the last
+  // publication and this packet did not change its measurements.
+  static uint8_t row_peer[MP_REPORT_ROWS];
+  const unsigned prior = report.row_count;
   report.row_count = 0;
   for (unsigned at = 0; at < PEERS && report.row_count < MP_REPORT_ROWS; ++at) {
     const unsigned best = order[at];
     if (!peers[best].count || (uint32_t)(clock_info.uptime_ms - peers[best].last_ms) >= STALE_MS) continue;
-    const unsigned row = report.row_count;
+    const unsigned row = report.row_count++;
+    if (row < prior && row_peer[row] == best && &peers[best] != changed) continue;
+    row_peer[row] = best;
     const peer *p = &peers[best]; mp_report_row *out = &report.rows[row];
     static const char hex[] = "0123456789ABCDEF";
     for (unsigned i = 0; i < p->width; ++i) {
@@ -93,7 +103,6 @@ static int publish(void) {
     out->values[2] = p->mean; out->values[3] = p->p95;
     out->values[4] = p->rssi_mean; out->values[5] = p->last_ms;
     out->values[6] = WINDOW; out->values[7] = p->last_utc;
-    ++report.row_count;
   }
   return mp_publish_report(&report, sizeof(report)) == sizeof(report) ? MP_CONTINUE : -1;
 }
@@ -111,16 +120,16 @@ MP_EXPORT("mp_process") int mp_process(void) {
   if (info.stage != MP_RECEIVE || (info.flags & (MP_LOCAL | MP_REFLECTION_ORIGIN | MP_ENGINE_ORIGIN)) ||
       info.snr_quarter_db < -128 || info.snr_quarter_db > 127 || info.rssi < -160 || info.rssi > 0 ||
       info.length < 3) return MP_CONTINUE;
-  if (mp_read(0, header, 1) != 1) return -1;
-  const unsigned route = header[0] & 3;
-  if (route > 1 || (header[0] >> 6)) return MP_CONTINUE;
+  if (mp_read(0, &header, 1) != 1) return -1;
+  const unsigned route = header & 3;
+  if (route > 1 || (header >> 6)) return MP_CONTINUE;
   const unsigned offset = route == 0 ? 5 : 1;
-  if (info.length <= offset + 1 || mp_read(offset, header, 1) != 1) return MP_CONTINUE;
-  const unsigned width = (header[0] >> 6) + 1, count = header[0] & 63;
+  if (info.length <= offset + 1 || mp_read(offset, &header, 1) != 1) return MP_CONTINUE;
+  const unsigned width = (header >> 6) + 1, count = header & 63;
   const unsigned bytes = width * count;
-  if (!count || width > 3 || bytes > sizeof(path) || offset + 1 + bytes >= info.length) return MP_CONTINUE;
-  if (mp_read(offset + 1, path, bytes) != bytes ||
+  if (!count || width > sizeof(last_hop) || bytes > 64 || offset + 1 + bytes >= info.length) return MP_CONTINUE;
+  if (mp_read(offset + 1 + bytes - width, last_hop, width) != width ||
       mp_get_system(&clock_info, sizeof(clock_info)) != sizeof(clock_info)) return -1;
-  peer *p = find(path + bytes - width, width, clock_info.uptime_ms);
-  sample(p); return publish();
+  peer *p = find(last_hop, width, clock_info.uptime_ms);
+  sample(p); return publish(p);
 }

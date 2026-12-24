@@ -3,7 +3,9 @@
 Aspen can keep the last 256 received SNR and RSSI measurements for nearby
 repeater hops in PSRAM. The dashboard shows average SNR, nearest-rank P95,
 average RSSI, sample count, total heard and last-heard age. `!snr` lists the
-three most frequently heard reported hops; `!rssi` is an alias that shows the
+three most frequently heard reported hops. When space permits, `n=` shows
+how many measurements contributed to each average and P95. Use `!snr D1`
+to check a hop’s last-heard age. `!rssi` is an alias that shows the
 same SNR and RSSI measurements together.
 
 The example uses the shared report text formatter and bounded decimal helper;
