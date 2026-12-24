@@ -2,6 +2,7 @@
 #include "AdvertChecks.h"
 #include "CompanionPersistence.h"
 #include "ScopedFS.h"
+#include "FlushCheck.h"
 #ifdef ONCHIP_CONTACT_RECOVERY_TEST
 #include "CompanionCheckpoint.h"
 namespace onchip {
@@ -105,6 +106,50 @@ static void acknowledge_contact_snapshot() {
   assert(!live.get(store, second, 32, out) && !live.get(store, third, 32, out));
 }
 
+static void saved_clients() {
+  using namespace onchip;
+  ScopedFS fs(SPIFFS, "/diagnostic");
+  ClientACL acl;
+  uint8_t key[32]{1};
+  auto *admin = acl.putClient(mesh::Identity(key), PERM_ACL_ADMIN);
+  ++key[0];
+  auto *reader = acl.putClient(mesh::Identity(key), PERM_ACL_READ_ONLY);
+  ++key[0];
+  assert(acl.putClient(mesh::Identity(key), PERM_ACL_ADMIN, true));
+  auto room = [](ClientInfo *c) { return c->isAdmin(); };
+  bool (*filters[])(ClientInfo*) = {room, nullptr};
+  for (auto filter : filters) {
+    acl.save(&fs, filter);
+    FlushCheck::Digest saved;
+    assert(saved.read(fs, "/s_contacts") && saved.size == (filter ? 136 : 272));
+    auto before = fs.revision();
+    ++admin->last_activity;
+    if (filter) ++reader->out_path[0];
+    assert(FlushCheck::saveClients(fs, acl, filter, &saved));
+    assert(FlushCheck::saveClients(fs, acl, filter, nullptr));
+    assert(fs.revision() == before);
+    ++admin->extra.room.sync_since;
+    assert(FlushCheck::saveClients(fs, acl, filter, &saved));
+    assert(fs.revision() != before);
+    assert(saved.read(fs, "/s_contacts"));
+    ++admin->out_path[0];
+    filesystem_test::failOpen = true;
+    assert(!FlushCheck::saveClients(fs, acl, filter, &saved));
+    filesystem_test::failOpen = false;
+    fs.clearErrors();
+    filesystem_test::writeLimit = 4;
+    assert(!FlushCheck::saveClients(fs, acl, filter, &saved));
+    assert(fs.failed());
+    fs.clearErrors();
+    filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
+    assert(FlushCheck::saveClients(fs, acl, filter, &saved));
+  }
+  admin->permissions = 0;
+  assert(FlushCheck::saveClients(fs, acl, room, nullptr));
+  assert(fs.open("/s_contacts", "r").size() == 0);
+  assert(fs.remove("/s_contacts"));
+}
+
 static void companion_checkpoint() {
   const auto oldMaxPathLength = filesystem_test::maxPathLength;
   filesystem_test::maxPathLength = 31; // ESP32 SPIFFS CONFIG_SPIFFS_OBJ_NAME_LEN=32 includes NUL.
@@ -168,6 +213,13 @@ static void companion_checkpoint() {
     filesystem_test::failOpen = false;
     assert(index.mayHave(third));
     filesystem_test::files = saved;
+  }
+  saved_clients();
+  for (auto prefix : {"/room", "/repeater"}) {
+    ScopedFS fs(SPIFFS, prefix);
+    ClientACL acl;
+    assert(acl.putClient(caller.self_id, PERM_ACL_ADMIN));
+    acl.save(&fs);
   }
   shared_advert_checks(caller);
   coalesce_local_adverts(caller);
@@ -340,8 +392,10 @@ static void companion_checkpoint() {
     assert(flushRuntimeState());
     assert(!runtimeFlushReady());
     assert(runtimeFlushReady());
+    auto clean = ScopedFS::revision();
     filesystem_test::failOpenPrefix = "/companion/";
     assert(flushRuntimeState());
+    assert(ScopedFS::revision() == clean);
     filesystem_test::failOpenPrefix.clear();
     // An intervening file operation invalidates the earlier readback.
     assert(!runtimeFlushReady());

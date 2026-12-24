@@ -105,6 +105,24 @@ def bound_owner_info_replies(text):
         return body(text, signature, bounds, closing_indent="      ")
     return replace_once(text, anchor, anchor + "\n" + signature + " {\n" + bounds + "\n      }\n")
 
+def stage_client_acl(target):
+    # Use the same serializer for the live digest and the upstream file write.
+    base = target / "src/helpers"
+    header, source = base / "ClientACL.h", base / "ClientACL.cpp"
+    declaration = "bool writeClients(Stream& file, bool (*filter)(ClientInfo*));"
+    if declaration in header.read_text():
+        return
+    text = source.read_text()
+    start = text.index("    uint8_t unused[2];", text.index("void ClientACL::save("))
+    end = text.index("    file.close();", start)
+    loop = replace_once(text[start:end], "if (!success) break;", "if (!success) return false;")
+    text = text[:start] + "    writeClients(file, filter);\n" + text[end:]
+    text += "\nbool ClientACL::writeClients(Stream& file, bool (*filter)(ClientInfo*)) {\n"
+    source.write_text(text + loop + "    return true;\n}\n")
+    header.write_text(replace_once(header.read_text(), "  bool clear();",
+                                   f"  {declaration}\n  bool clear();"))
+
+
 def stage_radio_preferences(target):
     path = Path(target) / "src/helpers/CommonRadioPrefs.cpp"
     text = path.read_text()
@@ -226,6 +244,7 @@ def generate(upstream, target):
         f'#define ONCHIP_PRODUCT_VERSION "{native_identity("aspen")}"\n')
     stage_field_network(target)
     stage_radio_preferences(target)
+    stage_client_acl(target)
     stage_packet_pool(target, dest)
     for role, example in (("repeater", "simple_repeater"),
                           ("room", "simple_room_server"),
@@ -401,14 +420,12 @@ def generate(upstream, target):
                     text += f"""
 bool {cls}::onchipFlush() {{
   const auto *check = onchip::preparedFlush();
-  if (check && !acl.getNumClients() && !dirty_contacts_expiry &&
-      check->records[unsigned(onchip::Role::{role.title()})].current(_prefs)) return true;
-  if (!onchip::companion_persistence::prefsCurrent(*_fs, _prefs) && !_cli.savePrefs(_fs)) return false;
-  if (!acl.getNumClients() && !dirty_contacts_expiry) {{
-    auto saved = _fs->open("/s_contacts", "r");
-    if (saved && !saved.size()) return true;
-  }}
-  acl.save(_fs{", saveFilter" if role == "room" else ""});
+  const auto *record = check ? &check->records[unsigned(onchip::Role::{role.title()})] : nullptr;
+  if (!(record && record->current(_prefs)) &&
+      !onchip::companion_persistence::prefsCurrent(*_fs, _prefs) && !_cli.savePrefs(_fs)) return false;
+  if (!onchip::FlushCheck::saveClients(*_fs, acl, {"saveFilter" if role == "room" else "nullptr"},
+                                      record && record->valid ? &record->clients : nullptr)) return false;
+  dirty_contacts_expiry = 0;
   return true;
 }}
 bool {cls}::onchipSavePrefs() {{ return _cli.savePrefs(_fs); }}

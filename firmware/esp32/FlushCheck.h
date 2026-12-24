@@ -4,6 +4,7 @@
 #include "RoleProfile.h"
 #include "ScopedFS.h"
 #include <SPIFFS.h>
+#include <helpers/ClientACL.h>
 
 namespace onchip {
 // A single explicit save can take hundreds of milliseconds just to read
@@ -37,8 +38,23 @@ struct FlushCheck {
     }
   };
 
+  static bool saveClients(fs::FS &fs, ClientACL &acl, bool (*filter)(ClientInfo*),
+                          const Digest *prepared) {
+    companion_persistence::CheckedStream stream;
+    if (!acl.writeClients(stream, filter)) return false;
+    uint8_t expected[32];
+    stream.hash.finalize(expected, sizeof(expected));
+    auto current = [&]() {
+      return companion_persistence::matches(fs, "/s_contacts", stream.written, expected);
+    };
+    if (prepared ? (prepared->size == stream.written && !memcmp(prepared->bytes, expected, sizeof(expected)))
+                 : current()) return true;
+    acl.save(&fs, filter);
+    return current();
+  }
+
   struct Record {
-    Digest prefs;
+    Digest prefs, clients;
     bool valid = false;
     template<class Prefs> bool current(Prefs &live) const {
       companion_persistence::CheckedStream stream;
@@ -59,8 +75,7 @@ struct FlushCheck {
       auto &record = records[i];
       if (!record.prefs.read(fs, "/prefs.json")) continue;
       if (i != 2) {
-        auto acl = fs.open("/s_contacts", "r");
-        record.valid = acl && !acl.size();
+        record.valid = record.clients.read(fs, "/s_contacts");
       } else {
         using namespace companion_persistence;
         record.valid = matches(fs, "/prefs.json-prev", record.prefs.size, record.prefs.bytes) &&
