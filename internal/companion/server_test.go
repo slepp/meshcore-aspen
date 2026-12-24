@@ -246,6 +246,10 @@ func testClient(t *testing.T, address string) *client.Client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
+	// A successful dial can precede registration for unsolicited radio pushes.
+	if _, err := c.DeviceQuery(ctx); err != nil {
+		t.Fatal(err)
+	}
 	return c
 }
 func testContext(t *testing.T) context.Context {
