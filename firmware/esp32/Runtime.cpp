@@ -764,27 +764,31 @@ const FlushCheck *preparedFlush() {
   return inFlush && verifiedReady && verified.revision == ScopedFS::revision() ? &verified : nullptr;
 }
 bool runtimeFlushReady() {
+  static bool waitingForCompanion = false, waitingForBot = false;
+  const bool companion = bootProfile.has(Role::Companion) &&
+                         rolePhase(Role::Companion) == RolePhase::Running;
   if (verification.busy()) {
     verification.finish(false, [](const FlushCheck &result, bool ok) {
-      saving.verify = millis() - verifyStarted;
+      saving.verify += millis() - verifyStarted;
       if (ok) verified = result;
       verifiedReady = ok;
     });
-    return !verification.busy();
+    if (verification.busy()) return false;
+    // An advert can arrive while the bot writes or the worker reads files.
+    // Use the same single catch-up allowance, then verify the new snapshot.
+    waitingForCompanion = companion && !companionPrepareFlush(false);
+    return !waitingForCompanion;
   }
   verifiedReady = false;
   // The same advert updates both contact tables. Snapshot the smaller
   // bot table last so it includes refreshes during a long companion save.
-  static bool waitingForCompanion = false, waitingForBot = false;
   if (!waitingForCompanion && !waitingForBot) {
     saving = {};
     saveStarted = millis();
     timingSave = true;
   }
   if (!waitingForBot) {
-    waitingForCompanion = bootProfile.has(Role::Companion) &&
-                          rolePhase(Role::Companion) == RolePhase::Running &&
-                          !companionPrepareFlush(!waitingForCompanion);
+    waitingForCompanion = companion && !companionPrepareFlush(!waitingForCompanion);
     if (waitingForCompanion) return false;
     botStarted = millis();
   }
@@ -793,7 +797,7 @@ bool runtimeFlushReady() {
   if (waitingForBot) return false;
 #endif
   verifyStarted = millis();
-  saving.bot = verifyStarted - botStarted;
+  saving.bot += verifyStarted - botStarted;
   // A failed worker allocation falls through to normal synchronous checks.
   return !verification.start(allocateRoleStorage<FlushCheck>("state readback", bootProfile));
 }

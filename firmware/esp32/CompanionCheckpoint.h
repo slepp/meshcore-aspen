@@ -71,9 +71,9 @@ public:
       finish(pending, deadline, false);
     }
     if (writer_.busy()) return false;
-    if (catchUp_) {
+    if (catchUp_ && (deadline || !pending.empty())) {
       catchUp_ = false;
-      if (deadline || !pending.empty()) poll(host, pending, deadline, filter, true);
+      poll(host, pending, deadline, filter, true);
     }
     return !writer_.busy();
   }

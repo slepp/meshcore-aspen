@@ -302,10 +302,12 @@ inline bool blobPut(fs::FS &fs, const char *path, const uint8_t *bytes, uint8_t 
   bool ok = file && file.write(bytes, size) == size;
   if (file) { file.flush(); file.close(); }
   uint8_t check[255];
-  ok = ok && blobRead(fs, stage, check) == size && !memcmp(bytes, check, size);
   if (ok) ok = publish(fs, stage, path, [&](const char *name) {
     uint8_t length;
-    return blobStatus(fs, name, check, length);
+    const Status status = blobStatus(fs, name, check, length);
+    if (status == Status::Valid && !strcmp(name, stage) &&
+        (length != size || memcmp(bytes, check, size))) return Status::Invalid;
+    return status;
   });
   if (!ok) fs.remove(stage);
   else {

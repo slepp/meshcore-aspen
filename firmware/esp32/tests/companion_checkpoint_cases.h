@@ -390,14 +390,11 @@ static void companion_checkpoint() {
     const std::string previous = std::string("/companion/bp/") + prefix;
     filesystem_test::files[previous] = oldBlob;
     // Staging/readback succeeds, then the current primary cannot be opened.
-    filesystem_test::step = [](const char *phase) {
-      static unsigned readOpens = 0;
-      if (!strcmp(phase, "file.before-open-read") && ++readOpens == 3) filesystem_test::failOpen = true;
-    };
+    filesystem_test::failOpenPrefix = primary;
     onchip::ScopedFS primaryFiles(SPIFFS, "/companion");
     const std::string blobPath = std::string("/bl/") + prefix;
     assert(!onchip::companion_persistence::blobPut(primaryFiles, blobPath.c_str(), lastAdvert.data(), lastAdvert.size()));
-    filesystem_test::step = nullptr; filesystem_test::failOpen = false;
+    filesystem_test::failOpenPrefix.clear();
     assert(filesystem_test::files.at(primary) == oldBlob);
     assert(filesystem_test::files.at(previous) == oldBlob);
     filesystem_test::step = [](const char *phase) {
@@ -508,6 +505,18 @@ static void companion_checkpoint() {
       assert(filesystem_test::files.at("/companion/contacts3-prev")[32] == 'A');
       assert(filesystem_test::files.at("/companion/contacts3")[32] == 'B');
       assert(host.row.name[0] == 'C' && deadline == 1234);
+      // If the initial snapshot was clean, a refresh during readback
+      // still gets one worker pass. A later edit must remain pending.
+      const auto include = [](const ContactInfo &) { return true; };
+      deadline = 0;
+      assert(checkpoint.prepareFlush(host, pending, deadline, include, true));
+      deadline = 999;
+      assert(checkpoint.prepareFlush(host, pending, deadline, include, false));
+      assert(filesystem_test::files.at("/companion/contacts3")[32] == 'C' && !deadline);
+      host.row.name[0] = 'D';
+      deadline = 1000;
+      assert(checkpoint.prepareFlush(host, pending, deadline, include, false));
+      assert(filesystem_test::files.at("/companion/contacts3")[32] == 'C' && deadline == 1000);
       filesystem_test::files = original;
     }
 #endif
