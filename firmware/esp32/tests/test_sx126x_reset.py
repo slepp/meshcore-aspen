@@ -26,7 +26,26 @@ struct SerialSink {
   }
 };
 inline SerialSink Serial;
+#define RADIOLIB_SX126X_STANDBY_RC 0
+#define RADIOLIB_SX126X_CALIBRATE_ALL 127
+inline unsigned elapsed = 0;
+inline void delayMicroseconds(unsigned us) { elapsed += us; }
 struct SX126x {
+  float freqMHz = 912.525f;
+  bool dio2RfSwitch = true;
+  int failure = 0, phase = 0;
+  int16_t advance(int n, bool ok) {
+    return (++phase == n && ok && failure != n) ? 0 : -705;
+  }
+  int16_t sleep(bool warm) {
+    elapsed = 0;
+    calls.push_back(1);
+    return warm ? reset_status : -705;
+  }
+  int16_t standby(int mode, bool wake) { return advance(1, !mode && wake && elapsed >= 500); }
+  int16_t calibrate(int mask) { return advance(2, mask == 127); }
+  int16_t calibrateImage(float freq) { return advance(3, freq == freqMHz); }
+  int16_t setDio2AsRfSwitch(bool on) { return advance(4, on); }
   std::vector<int> calls;
   int16_t reset_status = 0, gain_status = 0, read_status = 0;
   bool gain = true;
@@ -53,6 +72,16 @@ int main() {
 #endif
     assert(radio.calls.front() == 1 && Serial.messages.empty());
   }
+#ifdef ARDUINO_ARCH_ESP32
+  for (int stage = 1; stage <= 4; ++stage) {
+    SX126x radio; radio.failure = stage; Serial.messages.clear();
+    sx126xResetAGC(&radio, false);
+    assert(radio.phase == stage && radio.calls.size() == 1 && Serial.messages.size() == 1);
+  }
+  SX126x plain; plain.dio2RfSwitch = false;
+  sx126xResetAGC(&plain, true);
+  assert(plain.phase == 3 && plain.gain);
+#endif
   SX126x failed; failed.reset_status=-705; Serial.messages.clear();
   sx126xResetAGC(&failed, false);
   assert(failed.calls == std::vector<int>{1});
@@ -88,7 +117,7 @@ class Reset(unittest.TestCase):
             (root / "RadioLib.h").write_text(RADIO)
             (root / "MeshCore.h").write_text("#define MESH_DEBUG_PRINTLN(format, ...) Serial.printf(format, __VA_ARGS__)\n")
             (root / "check.cpp").write_text(CHECK)
-            for flags in ([], ["-DSX126X_RX_BOOSTED_GAIN=1"],
+            for flags in ([], ["-DARDUINO_ARCH_ESP32=1", "-DSX126X_RX_BOOSTED_GAIN=1", "-DSX126X_REGISTER_PATCH=1"], ["-DSX126X_RX_BOOSTED_GAIN=1"],
                           ["-DSX126X_RX_BOOSTED_GAIN=1", "-DSX126X_REGISTER_PATCH=1"]):
                 with self.subTest(flags=flags):
                     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",

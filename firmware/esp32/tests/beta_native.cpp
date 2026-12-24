@@ -2250,7 +2250,7 @@ static void companion_contact_recovery() {
   std::string source, acl;
   for (unsigned boot = 0; boot < 2; ++boot) {
     BetaFixture f(true);
-    f.bot.setContactLookup(companionContactAdvert);
+    f.bot.setContactLookup(uncachedCompanionAdvert);
     if (!boot) {
       f.mux.received(advert.data(), advert.size(), -90, 5);
       f.step();

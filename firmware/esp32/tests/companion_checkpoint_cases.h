@@ -564,10 +564,23 @@ static void companion_checkpoint() {
     unsigned cursor = 0; uint8_t key[32]{}, raw[255]{}, size = 0;
     assert(companionContactAdvert(caller.self_id.pub_key, cursor, key, raw, size));
     assert(Bytes(raw, raw + size) == lastAdvert);
-    restarted.bot.setContactLookup(companionContactAdvert);
+    restarted.bot.setContactLookup(uncachedCompanionAdvert);
     const auto request = caller.command(restarted.bot.publicKey(), "!ping");
     restarted.mux.received(request.data(), request.size(), -90, 5); restarted.step(300);
     assert(caller.replies(restarted.bot.publicKey(), restarted.radio) == std::vector<std::string>{"Pong"});
+    // A warm lookup skips the signed file. A direct export must still read it.
+    static unsigned reads;
+    reads = 0;
+    filesystem_test::step = [](const char *phase) {
+      if (!strcmp(phase, "file.before-open-read")) ++reads;
+    };
+    cursor = 0;
+    assert(!uncachedCompanionAdvert(caller.self_id.pub_key, cursor, key, raw, size));
+    assert(reads == 0);
+    cursor = 0;
+    assert(companionContactAdvert(caller.self_id.pub_key, cursor, key, raw, size));
+    filesystem_test::step = nullptr;
+    assert(reads > 0 && Bytes(raw, raw + size) == lastAdvert);
   }
   // A truncated primary metadata file cannot hide the previous complete record set.
   filesystem_test::files = committed;
@@ -583,7 +596,7 @@ static void companion_checkpoint() {
     assert(companionContactAdvert(caller.self_id.pub_key, cursor, key, raw, size));
     mesh::Packet packet{}; assert(packet.readFrom(raw, size));
     assert(!memcmp(packet.payload, caller.self_id.pub_key, 32));
-    restarted.bot.setContactLookup(companionContactAdvert);
+    restarted.bot.setContactLookup(uncachedCompanionAdvert);
     const auto request = caller.command(restarted.bot.publicKey(), "!ping");
     restarted.mux.received(request.data(), request.size(), -90, 5); restarted.step(300);
     assert(caller.replies(restarted.bot.publicKey(), restarted.radio) == std::vector<std::string>{"Pong"});

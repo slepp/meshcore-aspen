@@ -354,12 +354,14 @@ See the [app endpoint compatibility table](../shared/ANDROID.md#choose-the-endpo
 On Aspen, the bot can recover a caller's identity and name from the running
 on-device companion's saved signed adverts when a DM arrives after restart.
 Run `bot contacts` to inspect the 16-slot contact table and the recovered and
-rejected counts. The lookup rechecks the complete public key and native advert
-signature; it does not transmit the saved advert or write another contact cache.
-The companion indexes signed advert filenames at startup so contacts
-without adverts can be skipped when their short addresses match the caller.
+rejected counts. The bot verifies the full public key and advert signature
+before adding a contact. It never rebroadcasts a saved advert.
+
+The bot skips flash reads for public keys already in its table. It still
+checks other contacts that share the caller’s short address. The companion
+indexes signed advert filenames at startup to skip contacts without adverts.
 If the index fills or the scan fails, lookups use storage directly.
-Recovery scans are limited to one per second and 16 matching candidates.
+Recovery scans are limited to one per second and 16 uncached candidates.
 
 Aspen shares a signature check across roles that receive the same signed
 advert. Each role keeps its own path and signal data. During bursts the

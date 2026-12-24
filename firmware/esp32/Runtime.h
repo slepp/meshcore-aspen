@@ -13,6 +13,8 @@ class CompanionSessions;
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
 class CommandBot;
 CommandBot &commandBotService();
+bool uncachedCompanionAdvert(const uint8_t *hash, unsigned &cursor,
+                             uint8_t *key, uint8_t *advert, uint8_t &size);
 #ifdef BOT_HOST_RUNNER
 bool bindCommandBotForReplay(CommandBot *bot);
 #endif
@@ -34,7 +36,8 @@ void stopManagementForTest();
 void dashboardStatus(RadioDashboard::RadioStatus &status, bool kiss_listening);
 void companionDashboardContacts(RadioDashboard::RadioStatus &status);
 bool companionContactAdvert(const uint8_t *hash, unsigned &cursor,
-                            uint8_t *key, uint8_t *advert, uint8_t &size);
+                            uint8_t *key, uint8_t *advert, uint8_t &size,
+                            bool (*skip)(const uint8_t *) = nullptr);
 bool localTransmitSource(uint8_t slot, uint32_t generation,
                          RadioDashboard::RoleStatus &status);
 void loop();

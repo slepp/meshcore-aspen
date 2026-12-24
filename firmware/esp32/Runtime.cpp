@@ -91,6 +91,12 @@ CommandBot &commandBotService() { return replayCommandBot ? *replayCommandBot : 
 #else
 CommandBot &commandBotService() { return commandBot; }
 #endif
+bool uncachedCompanionAdvert(const uint8_t *hash, unsigned &cursor,
+                             uint8_t *key, uint8_t *advert, uint8_t &size) {
+  return companionContactAdvert(hash, cursor, key, advert, size, [](const uint8_t *candidate) {
+    return commandBotService().hasContact(candidate);
+  });
+}
 #endif
 static RadioDashboard::RoleStatus botStatus;
 static RoleProfile bootProfile;
@@ -606,7 +612,7 @@ bool begin(WifiKissMultiplexer &mux, const mesh::Identity &bot_identity) {
       return queueDiagnostic(text, false, metrics || audit,
                              audit ? DiagnosticSubsystem::Bot : DiagnosticSubsystem::BotVm);
     });
-  commandBot.setContactLookup(companionContactAdvert);
+  commandBot.setContactLookup(uncachedCompanionAdvert);
   if (!commandBot.begin(mux)) {
     Serial.println("On-chip command bot failed; existing services remain available");
   } else if (commandBot.publicKey() &&

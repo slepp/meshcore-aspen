@@ -1706,10 +1706,7 @@ struct CommandBot::Core : mesh::Mesh {
           if (cursor <= previous) break;
           if (!mesh::Identity(key).isHashMatch(&hash) || !prefixMatches(key) || repeaterIndex(key) >= 0)
             continue;
-          bool known = false;
-          for (const auto &contact : contacts)
-            if (contact.used && contact.id.matches(key)) { known = true; break; }
-          if (known) continue;
+          if (owner.hasContact(key)) continue;
           Contact candidate{}; candidate.id = mesh::Identity(key);
           if (!signedContact(candidate, raw, size)) continue;
           match(key); recovered = candidate; recoverSelected = true;
@@ -3413,6 +3410,13 @@ void CommandBot::ownerSend(const uint8_t request[16], const uint8_t recipient[32
 }
 #endif
 
+bool CommandBot::hasContact(const uint8_t *key) const {
+  if (core_) {
+    for (const auto &contact : core_->contacts)
+      if (contact.used && contact.id.matches(key)) return true;
+  }
+  return false;
+}
 void CommandBot::contactStatus(char *text, size_t capacity) const {
   if (!core_) { snprintf(text, capacity, "Error: bot contact table unavailable; bot inactive"); return; }
   unsigned contacts = 0, observed = 0, routed = 0;

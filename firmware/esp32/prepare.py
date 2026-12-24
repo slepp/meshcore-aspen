@@ -17,7 +17,8 @@ COMPANION_DASHBOARD_BRIDGE = """
 #include "DashboardContacts.h"
 namespace onchip {
 bool companionContactAdvert(const uint8_t* hash, unsigned& cursor,
-                            uint8_t* key, uint8_t* advert, uint8_t& size) {
+                            uint8_t* key, uint8_t* advert, uint8_t& size,
+                            bool (*skip)(const uint8_t*)) {
   size = 0;
   if (!meshInstance || lifecycleBusy(Role::Companion)) return false;
   const int total = meshInstance->getNumContacts();
@@ -31,7 +32,9 @@ bool companionContactAdvert(const uint8_t* hash, unsigned& cursor,
       Serial.println("Bot contact recovery unavailable: companion contact lookup failed");
       return false;
     }
-    if (!contact.id.isHashMatch(hash) || !meshInstance->onchipHasAdvertFile(contact.id.pub_key)) continue;
+    // Skip only exact keys. Other peers can share the packet's short address.
+    if (!contact.id.isHashMatch(hash) || (skip && skip(contact.id.pub_key))) continue;
+    if (!meshInstance->onchipHasAdvertFile(contact.id.pub_key)) continue;
     memcpy(key, contact.id.pub_key, 32);
     size = meshInstance->exportContact(contact, advert);
     return true;
