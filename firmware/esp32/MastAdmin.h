@@ -7,6 +7,7 @@
 #include "LocalRadio.h"
 #include "RoleProfile.h"
 #include "MastSource.h"
+#include "CheckpointTask.h"
 
 namespace onchip {
 class Management;
@@ -21,7 +22,8 @@ public:
   enum class Transport { Other, NativeEncrypted, AuthenticatedWeb };
   struct Reply {
     char text[TextLimit + 1]{};
-    uint32_t ticket = 0;
+    uint32_t ticket = 0, block = 0;
+    bool packetBlock = false;
   };
   struct WifiCredentials {
     char ssid[33]{}, password[65]{};
@@ -31,6 +33,16 @@ public:
   void execute(const char *command, Reply &reply, uint32_t invokingBotJob = 0,
                Transport transport = Transport::Other, const uint8_t *nativeSender = nullptr,
                size_t replyCapacity = TextLimit + 1);
+  // One volatile receive window per authenticated radio session.
+  struct Window {
+    TransferBlock block;
+    uint8_t key[8]{};
+    uint8_t lengths[TransferCells]{};
+    static constexpr uint8_t PackedPart = 0xb1;
+    bool part(const uint8_t *data, size_t size);
+  };
+  void bulk(const char *text, Reply &reply, Window *window = nullptr, const uint8_t *sender = nullptr);
+  bool pollBlock(Reply &reply);
   void acknowledged(uint32_t ticket, bool transmitted);
   void loop();
   static bool loadWifi(WifiCredentials &credentials, bool &present);
@@ -41,7 +53,13 @@ public:
   bool compiledTrusted(const uint8_t key[32]) const;
   bool ready() const { return ready_; }
   bool cancelled(uint32_t ticket) const { return ticket && ticket == cancelledTicket_; }
-  bool rememberTimestamp(const uint8_t key[32], uint32_t timestamp);
+  // RF requests wait for durable admission before creating a session or executing.
+  uint32_t startTimestamp(const uint8_t key[32], uint32_t timestamp);
+  bool pollTimestamp(uint32_t ticket, bool &accepted);
+  bool savingTimestamp() const { return timestampClaimed_ || timestampWriter_.busy(); }
+  void abandonTimestamp(uint32_t ticket) {
+    if (ticket == timestampTicket_) timestampClaimed_ = false;
+  }
   uint32_t lastTimestamp(const uint8_t key[32]) const;
   static bool passwordMatches(const char *password);
   const char *outcome() const { return outcome_; }
@@ -65,6 +83,18 @@ private:
     uint8_t digest[32]{};
   } extraReplay_;
   struct OwnerReplay { uint32_t version = 1; Replay::Peer peer; } ownerReplay_;
+  struct TimestampWrite {
+    Replay replay;
+    ExtraReplay extra;
+    OwnerReplay owner;
+    bool write();
+  };
+  CheckpointTask<TimestampWrite> timestampWriter_;
+  bool prepareTimestamp(TimestampWrite &next, const uint8_t key[32], uint32_t timestamp);
+  uint32_t timestampTicket_ = 0;
+  bool timestampClaimed_ = false;
+  void applyTimestamp(const TimestampWrite &update, bool ok);
+  void finishTimestamp(bool wait);
   struct ACL {
     uint32_t version = 1;
     struct Entry { uint8_t key[32]{}, permissions = 0; } entries[ACLSlots];
@@ -109,9 +139,9 @@ private:
   static bool validACL(const ACL &acl);
   static bool configurationRecord(const char *key, void *data, size_t size, bool write, bool &present);
   friend bool mastRecord(const char *key, void *data, size_t size, bool write, bool &present);
-  bool validExtraReplay(const ExtraReplay &replay) const;
+  static bool validExtraReplay(const ExtraReplay &replay);
   bool loadReplay();
-  bool saveReplay(const Replay &replay, const ExtraReplay &extra);
+  static bool saveReplay(const Replay &replay, const ExtraReplay &extra);
 #if defined(MESHCORE_MAST_WEB_TEST)
   friend struct MastReplayStorageTest;
 #endif

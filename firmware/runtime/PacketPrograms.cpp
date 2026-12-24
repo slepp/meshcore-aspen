@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "PacketPrograms.h"
 #include <cstdio>
+#if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
+#include <Arduino.h>
+#else
+#include <chrono>
+#endif
 #include <cstring>
 #if MESHCORE_ONCHIP_BOT
 #include "PacketLua.h"
@@ -158,11 +163,27 @@ bool PacketPrograms::begin() {
   }
   return true;
 }
-bool PacketPrograms::start(uint8_t slot, const PacketProgramRecord &next, uint8_t from,
-                           bool copy, bool boot) {
+static uint32_t uploadClock() {
+#if defined(ARDUINO_ARCH_ESP32) || defined(NRF52_PLATFORM)
+  return millis();
+#else
+  return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+uint32_t PacketPrograms::uploadWaitMs() const {
+  uint32_t wait = UINT32_MAX;
+  for (const auto &slot : slots_) if (slot.upload.buffer.bytes) {
+    const uint32_t age = uploadClock() - slot.upload.buffer.touched;
+    if (age >= TransferIdleMs) return 0;
+    if (TransferIdleMs - age < wait) wait = TransferIdleMs - age;
+  }
+  return wait;
+}
+bool PacketPrograms::start(uint8_t slot, const PacketProgramRecord &next, bool boot) {
   PacketProgramLoader::Request request;
-  request.slot = slot; request.from = from; request.to = next.active;
-  request.copy = copy; request.source = next.sources[next.active];
+  request.slot = slot; request.file = next.active;
+  request.source = next.sources[next.active];
   if (pending_ || !loader_.submit(request)) {
     fail(slot, "packet loader busy or unavailable; use retry", boot); return false;
   }
@@ -176,6 +197,7 @@ void PacketPrograms::service() {
   if (!attached_) return;
   for (uint8_t i = 0; i < packet_engine::EngineLimit; ++i) {
     auto &s = slots_[i];
+    if (!writing_ || pendingSlot_ != i) s.upload.buffer.expire(uploadClock());
     if (!s.sealed && !s.bootPending && s.program && s.saved.enabled && !pipeline_.enabled(i)) {
       auto next = s.saved; next.enabled = 0;
       if (pending_ && pendingSlot_ == i) candidate_.enabled = 0;
@@ -187,6 +209,16 @@ void PacketPrograms::service() {
     if (!loader_.poll(result)) return;
     pending_ = false;
     auto &s = slots_[pendingSlot_];
+    if (writing_) {
+      writing_ = false;
+      if (result.ok) {
+        s.upload.received += s.upload.buffer.used;
+        s.upload.buffer.clear();
+        written_ = s.upload.received;
+      } else fail(pendingSlot_, "packet block write or verification failed; retry the block");
+      loader_.release(nullptr);
+      return;
+    }
     s.bootPending = false;
     if (!result.ok || !result.program) {
       fail(pendingSlot_, result.error[0] ? result.error : "packet loader returned no program", bootJob_);
@@ -210,9 +242,18 @@ void PacketPrograms::service() {
   }
   if (loader_.busy()) return;
   for (uint8_t i = 0; i < packet_engine::EngineLimit; ++i)
-    if (slots_[i].bootPending) { start(i, slots_[i].saved, slots_[i].saved.active, false, true); return; }
+    if (slots_[i].bootPending) { start(i, slots_[i].saved, true); return; }
 }
-void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
+bool PacketPrograms::pollBlock(uint32_t ticket, char *reply, size_t capacity) const {
+  if (!ticket || ticket != blockTicket_)
+    snprintf(reply, capacity, "Error: packet block receipt expired; resume with begin");
+  else if (writing_) return false;
+  else if (written_) snprintf(reply, capacity, "Packet chunk saved received=%u", unsigned(written_));
+  else snprintf(reply, capacity, "Error: packet block write or verification failed; retry the block");
+  return true;
+}
+void PacketPrograms::command(const char *input, char *reply, size_t capacity, uint32_t *block) {
+  if (block) *block = 0;
   if (!reply || !capacity) return;
   const auto respond = [&](const char *text) { snprintf(reply, capacity, "%s", text); };
   if (!attached_) { respond("Error: packet controller unavailable"); return; }
@@ -269,7 +310,7 @@ void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
     if (!store_.journal(slot, record, false) || !valid(record)) {
       fail(slot, "packet journal invalid; explicit remove clears selection", true); respond(s.outcome); return;
     }
-    pipeline_.enable(slot, false); s.saved = record; s.sealed = false;
+    pipeline_.enable(slot, false); s.upload = {}; s.saved = record; s.sealed = false;
     s.bootPending = record.active != PacketProgramEmpty;
     snprintf(s.outcome, sizeof(s.outcome), "%s", s.bootPending ? "saved program waiting for loader" : "empty");
     respond(s.outcome); return;
@@ -321,9 +362,11 @@ void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
         respond("Error: another packet upload is staged; cancel its ID first"); return;
       }
     } else {
-      if (!store_.truncate(slot, PacketProgramUpload)) { fail(slot, "packet upload file could not be opened"); respond(s.outcome); return; }
+      s.upload.file = 0;
+      while (s.upload.file == s.saved.active || s.upload.file == s.saved.previous) ++s.upload.file;
       s.upload.active = true; strcpy(s.upload.id, args[2]); s.upload.source = source; s.upload.received = 0;
     }
+    s.upload.buffer.clear();
     snprintf(reply, capacity, "Packet upload ready received=%u size=%u", s.upload.received, source.size); return;
   }
   if (!strcmp(op, "chunk") && count == 5) {
@@ -335,19 +378,49 @@ void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
     const uint32_t offset = chunk * 48;
     const uint32_t expected = offset < s.upload.source.size ?
         (s.upload.source.size - offset < 48 ? s.upload.source.size - offset : 48) : 0;
-    if (size != expected || offset > s.upload.received ||
-        (offset < s.upload.received && (size > s.upload.received - offset ||
-         !store_.read(slot, PacketProgramUpload, offset, actual, size) || memcmp(bytes, actual, size)))) {
-      respond("Error: packet chunk is out of sequence or differs from saved bytes"); return;
+    auto &u = s.upload;
+    auto &buffer = u.buffer;
+    buffer.expire(uploadClock());
+    if (size != expected || offset > u.received + buffer.used) {
+      respond("Error: packet chunk out of order; resume with begin"); return;
     }
-    if (offset == s.upload.received) {
-      if (!store_.append(slot, PacketProgramUpload, bytes, size)) {
-        s.upload.active = false;
-        fail(slot, "packet chunk write failed; begin a new upload"); respond(s.outcome); return;
+    if (offset < u.received) {
+      if (!store_.read(slot, u.file, offset, actual, size) || memcmp(bytes, actual, size)) {
+        respond("Error: packet chunk differs from saved bytes"); return;
       }
-      s.upload.received += uint32_t(size);
+    } else {
+      if (offset - u.received > TransferBytes - size) {
+        respond("Error: previous packet block was not saved; resume with begin"); return;
+      }
+      if (!buffer.acquire(uploadClock())) { respond("Error: packet upload memory unavailable"); return; }
+      auto *cell = buffer.bytes.get() + (offset - u.received);
+      if (offset < u.received + buffer.used) {
+        if (memcmp(cell, bytes, size)) { respond("Error: conflicting packet chunk"); return; }
+      } else {
+        memcpy(cell, bytes, size);
+        buffer.used += size;
+      }
+      if (buffer.used == TransferBytes || u.received + buffer.used == u.source.size) {
+        if (block) {
+          PacketProgramLoader::Request request;
+          request.slot = slot; request.file = u.file; request.offset = u.received;
+          request.bytes = buffer.bytes.get(); request.source.size = buffer.used;
+          if (!loader_.submit(request)) { respond("Error: packet writer unavailable; retry the block"); return; }
+          pending_ = writing_ = true; pendingSlot_ = slot; written_ = 0;
+          if (!++blockTicket_) ++blockTicket_;
+          *block = blockTicket_;
+          reply[0] = 0;
+          return;
+        }
+        if (!store_.writeBlock(slot, u.file, u.received, buffer.bytes.get(), buffer.used)) {
+          fail(slot, "packet block write or verification failed; retry the block"); respond(s.outcome); return;
+        }
+        u.received += buffer.used;
+        buffer.clear();
+      }
     }
-    snprintf(reply, capacity, "Packet chunk saved received=%u", s.upload.received); return;
+    snprintf(reply, capacity, "Packet chunk %s received=%u", buffer.used ? "buffered" : "saved",
+             unsigned(u.received + buffer.used)); return;
   }
   if (!strcmp(op, "cancel") && count == 3) {
     if (!s.upload.active || strcmp(args[2], s.upload.id)) { respond("Error: packet upload ID not staged"); return; }
@@ -358,16 +431,15 @@ void PacketPrograms::command(const char *input, char *reply, size_t capacity) {
       respond("Error: packet upload ID is incomplete or not staged"); return;
     }
     auto next = s.saved;
-    for (uint8_t file = 0; file < 3; ++file)
-      if (file != next.active && file != next.previous) { next.active = file; break; }
+    next.active = s.upload.file;
     next.previous = s.saved.active; next.sources[next.active] = s.upload.source;
-    if (!start(slot, next, PacketProgramUpload, true, false)) { respond(s.outcome); return; }
+    if (!start(slot, next, false)) { respond(s.outcome); return; }
     respond("Packet validation accepted; inspect status then hash"); return;
   }
   if (!strcmp(op, "rollback") && count == 2) {
     if (s.saved.previous == PacketProgramEmpty) { respond("Error: packet slot has no previous source"); return; }
     auto next = s.saved; next.active = s.saved.previous; next.previous = s.saved.active;
-    if (!start(slot, next, next.active, false, false)) { respond(s.outcome); return; }
+    if (!start(slot, next, false)) { respond(s.outcome); return; }
     respond("Packet rollback accepted; inspect status then hash"); return;
   }
   if (!strcmp(op, "read") && count == 3) {

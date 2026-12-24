@@ -76,6 +76,22 @@ static void native_learned_state() {
     assert(f.command(peer, "!ping") == "Pong");
     f.bot.stop();
   }
+  // UTC may arrive after the last dispatch, just before a restart.
+  filesystem_test::files = checkpoint; timeMs = 1000; beginClocks();
+  {
+    Fixture f; f.start(); Peer visitor; f.learn(visitor);
+    assert(f.bot.learnedClockWait() && f.bot.flushLearnedState());
+    assert(filesystem_test::files == checkpoint);
+    clock(epoch + 400);
+    assert(f.bot.flushLearnedState() && !f.bot.learnedClockWait());
+    assert(contact_recovery_test::status(f).find("dirty=0") != std::string::npos);
+    f.bot.stop();
+  }
+  {
+    Fixture f; f.start();
+    assert(contact_recovery_test::status(f).find("Contacts=2/16 observed=0") == 0);
+    f.bot.stop();
+  }
   const auto restart = [&](uint32_t utc, const char *expected) {
     filesystem_test::files = checkpoint; timeMs = 1000; clock(utc);
     Fixture f; f.start();
@@ -116,26 +132,86 @@ static void native_learned_state() {
     mesh::Utils::sha256(snapshot->digest, 32, entry.second.data(), offsetof(BotLearnedState::Snapshot, digest));
   }
   restart(epoch + 350, "Contacts=0/16");
+  // A future receipt must not cause the same bad signature to be checked on every tick.
+  Peer current, future;
+  for (auto &entry : checkpoint) if (entry.first.find("/command-bot/learned-") == 0) {
+    auto *snapshot = reinterpret_cast<BotLearnedState::Snapshot *>(entry.second.data());
+    auto add = [&](unsigned index, Peer &sender, uint32_t accepted) {
+      auto &record = snapshot->entries[index];
+      const auto advert = sender.advert();
+      assert(advert.size() <= sizeof(record.advert));
+      memcpy(record.key, sender.self_id.pub_key, 32);
+      memcpy(record.advert, advert.data(), advert.size());
+      record.advertSize = advert.size();
+      record.acceptedUtc = accepted;
+    };
+    add(1, current, epoch);
+    add(2, future, epoch + 900);
+    mesh::Utils::sha256(snapshot->digest, 32, entry.second.data(), offsetof(BotLearnedState::Snapshot, digest));
+  }
+  filesystem_test::files = checkpoint; timeMs = 1000; beginClocks();
+  {
+    Fixture f; f.start(); clock(epoch + 350); f.step(1);
+    const auto first = contact_recovery_test::status(f);
+    f.step(10);
+    const auto waiting = contact_recovery_test::status(f);
+    assert(waiting.find("Contacts=1/16") == 0 && waiting.find("clock-wait=1") != std::string::npos);
+    assert(waiting.substr(waiting.find("bad-cache=")) == "bad-cache=1");
+    assert(first.find("Contacts=0/16") == 0);
+    clock(epoch + 901); f.step();
+    const auto ready = contact_recovery_test::status(f);
+    assert(ready.find("Contacts=2/16") == 0 && ready.find("clock-wait=0") != std::string::npos);
+    f.bot.stop();
+  }
   filesystem_test::files = initialFiles; identity_test::durable = initialRecords; beginClocks();
   puts("PASS learned contacts: 300s checkpoint, clean write suppression, encrypted DM after restart without companion/new advert, trusted UTC quarantine/rollback/expiry, PHY route fencing and signature revalidation");
 }
 static void learned_state_storage() {
   const auto files = filesystem_test::files;
   filesystem_test::files.clear();
+  // Timestamp-only local refreshes coalesce. Neither a steady stream of
+  // repeats nor a later route change can move the deadline into the future.
+  {
+    const uint32_t start = UINT32_MAX - 200;
+    BotLearnedState soft;
+    assert(soft.wait(start) == UINT32_MAX);
+    soft.changed(start, true);
+    soft.changed(start + 1000, true);
+    assert(soft.wait(start + 1000) == ContactRefresh::RefreshMs - 1000);
+    soft.changed(start + 2000);
+    assert(soft.wait(start + 2000) == BotLearnedState::CheckpointMs);
+    soft.changed(start + 3000, true);
+    assert(soft.wait(start + 3000) == BotLearnedState::CheckpointMs - 1000);
+    BotLearnedState late;
+    late.changed(start, true);
+    late.changed(start + ContactRefresh::RefreshMs - 1);
+    assert(late.wait(start + ContactRefresh::RefreshMs - 1) == 1);
+  }
   uint8_t owner[32]{1}; BotLearnedState cache;
+  using Save = BotLearnedState::Save;
   cache.load(owner); cache.changed(1000);
-  assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, false) && cache.dirty);
+  assert(cache.save(1000 + BotLearnedState::CheckpointMs - 1, Save::Periodic) && cache.dirty);
   assert(filesystem_test::files.empty());
-  assert(cache.save(1000 + BotLearnedState::CheckpointMs, false) && !cache.dirty);
+  const auto due = 1000 + BotLearnedState::CheckpointMs;
+  assert(cache.wait(due, true) == 30000 && cache.wait(due + 30000, true) == 0);
+  assert(cache.save(1000 + BotLearnedState::CheckpointMs, Save::Periodic) && !cache.dirty);
   const auto first = filesystem_test::files;
   cache.data.entries[0].acceptedUtc = 10; cache.changed(400000);
   filesystem_test::writeLimit = 0;
-  assert(!cache.save(400000, true) && cache.dirty && cache.failed);
+  assert(!cache.save(400000, Save::Flush) && cache.dirty && cache.failed);
   assert(filesystem_test::files.at("/command-bot/learned-0") == first.at("/command-bot/learned-0"));
   filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
-  assert(cache.save(400001, false) && cache.dirty); // bounded retry, no tight write loop
-  assert(cache.save(700000, false) && !cache.dirty);
+  assert(cache.save(400001, Save::Periodic) && cache.dirty); // bounded retry, no tight write loop
+  assert(cache.save(400002, Save::Prepare) && !cache.dirty);
   assert(cache.writes == 2 && filesystem_test::files.count("/command-bot/learned-1"));
+  assert(filesystem_test::files.size() == 2);
+  cache.changed(700001);
+  filesystem_test::writeLimit = 48;
+  assert(!cache.save(700002, Save::Flush));
+  filesystem_test::writeLimit = SIZE_MAX;
+  BotLearnedState interrupted; interrupted.load(owner);
+  assert(interrupted.data.sequence == 3 && interrupted.data.entries[0].acceptedUtc == 10);
+  filesystem_test::files["/command-bot/learned-0"] = first.at("/command-bot/learned-0");
   filesystem_test::files["/command-bot/learned-1"].resize(7);
   BotLearnedState restored; restored.load(owner);
   assert(restored.rejected == 1 && restored.data.sequence == 1);

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#include <SPIFFS.h>
+#include "DeploymentFile.h"
+#include "ContactRefresh.h"
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+#include "CheckpointTask.h"
+#endif
 #include <Utils.h>
 #include <Packet.h>
 #include <cstring>
@@ -9,7 +13,7 @@ namespace onchip {
 // Dispatcher-owned cache. Operator policies and flood cooldowns have separate authorities.
 class BotLearnedState {
 public:
-  static constexpr uint32_t CheckpointMs = 300000, ContactSeconds = 7 * 86400,
+  static constexpr uint32_t CheckpointMs = ContactRefresh::NormalMs, ContactSeconds = 7 * 86400,
                             RouteSeconds = ContactSeconds, FreshRouteSeconds = 600;
   struct Entry {
     uint8_t key[32]{}, advert[255]{}, advertSize = 0;
@@ -30,7 +34,7 @@ private:
   unsigned slot_ = 1;
   uint32_t sequence_ = 0;
   uint8_t owner_[32]{};
-  bool attempted_ = false;
+  bool attempted_ = false, refreshOnly_ = false;
   static const char *path(unsigned slot) {
     return slot ? "/command-bot/learned-1" : "/command-bot/learned-0";
   }
@@ -49,6 +53,32 @@ private:
           entry.scope > 2) return false;
     return true;
   }
+  static bool writeSnapshot(unsigned slot, const Snapshot &snapshot) {
+    const auto *bytes = reinterpret_cast<const uint8_t *>(&snapshot);
+    return writeDeploymentBlock(path(slot), 0, bytes, sizeof(snapshot)) &&
+           verifyDeploymentBlock(path(slot), 0, bytes, sizeof(snapshot));
+  }
+  bool completed(unsigned target, bool written, uint32_t elapsed) {
+    saveMs = elapsed;
+    failed = !written;
+    if (!written) { dirty = true; return false; }
+    slot_ = target; ++writes; attempted_ = false;
+    return true;
+  }
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+  struct Checkpoint {
+    Snapshot snapshot;
+    unsigned target;
+    uint32_t elapsed;
+    bool write() {
+      const uint32_t start = millis();
+      const bool ok = writeSnapshot(target, snapshot);
+      elapsed = millis() - start;
+      return ok;
+    }
+  };
+  CheckpointTask<Checkpoint> writer_;
+#endif
   bool read(const char *name, Snapshot &snapshot, const uint8_t owner[32]) {
     auto file = SPIFFS.open(name, "r");
     return file && file.size() == sizeof(snapshot) &&
@@ -57,6 +87,7 @@ private:
   }
 public:
   void load(const uint8_t owner[32]) {
+    finish(true);
     memcpy(owner_, owner, 32);
     data = {};
     const bool first = read(path(0), data, owner_);
@@ -69,35 +100,60 @@ public:
     sequence_ = data.sequence; memcpy(data.owner, owner_, 32);
     failed = false;
   }
-  void changed(uint32_t now) {
-    if (!dirty) { dirty = true; changedAt = now; }
+  void changed(uint32_t now, bool refresh = false) {
+    if (!dirty) {
+      dirty = true; changedAt = now; refreshOnly_ = refresh;
+    } else if (refreshOnly_ && !refresh && now - changedAt < ContactRefresh::RefreshMs - CheckpointMs) {
+      changedAt = now; refreshOnly_ = false;
+    }
   }
-  uint32_t wait(uint32_t now) const {
+  uint32_t interval() const {
+    return refreshOnly_ && dirty && !attempted_ ? ContactRefresh::RefreshMs : CheckpointMs;
+  }
+  uint32_t wait(uint32_t now, bool deploying = false) const {
     if (!dirty) return UINT32_MAX;
     const uint32_t elapsed = now - (attempted_ ? attemptedAt : changedAt);
-    return elapsed >= CheckpointMs ? 0 : CheckpointMs - elapsed;
+    const uint32_t due = interval() + (deploying ? 30000 : 0);
+    return elapsed >= due ? 0 : due - elapsed;
   }
-  bool save(uint32_t now, bool force) {
-    if (!dirty || (!force && wait(now))) return true;
+  void finish(bool wait) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    writer_.finish(wait, [&](const Checkpoint &job, bool ok) {
+      completed(job.target, ok, job.elapsed);
+    });
+#else
+    (void)wait;
+#endif
+  }
+  enum class Save { Periodic, Prepare, Flush };
+  bool busy() const {
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    return writer_.busy();
+#else
+    return false;
+#endif
+  }
+  bool save(uint32_t now, Save mode) {
+    finish(mode == Save::Flush);
+    if (!dirty || busy() || (mode == Save::Periodic && wait(now))) return true;
     attempted_ = true; attemptedAt = now;
     const uint32_t started = millis();
     data.magic = 0x424c5331; data.version = 1; data.sequence = ++sequence_;
     memcpy(data.owner, owner_, 32); digest(data);
-    uint8_t expected[32]; memcpy(expected, data.digest, 32);
-    constexpr const char *scratch = "/command-bot/learned-writing";
-    auto file = SPIFFS.open(scratch, "w");
-    bool written = file && file.write(reinterpret_cast<const uint8_t *>(&data), sizeof(data)) == sizeof(data);
-    if (file) { file.flush(); file.close(); }
-    written = written && read(scratch, data, owner_) && !memcmp(data.digest, expected, 32);
     const unsigned target = slot_ ^ 1;
-    if (written && SPIFFS.exists(path(target))) written = SPIFFS.remove(path(target));
-    if (written) written = SPIFFS.rename(scratch, path(target));
-    if (written) written = read(path(target), data, owner_) && !memcmp(data.digest, expected, 32);
-    saveMs = uint32_t(millis() - started);
-    failed = !written;
-    if (!written) { SPIFFS.remove(scratch); return false; }
-    slot_ = target; ++writes; dirty = false; attempted_ = false;
-    return true;
+    // New changes during the write set dirty again and survive completion.
+    dirty = false;
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    if (mode != Save::Flush) {
+      auto *copy = allocateRoleStorage<Checkpoint>("bot contact snapshot");
+      if (copy) { copy->snapshot = data; copy->target = target; }
+      if (!writer_.start(copy)) return completed(target, false, 0);
+      finish(false);
+      return !failed || writer_.busy();
+    }
+#endif
+    const bool ok = writeSnapshot(target, data);
+    return completed(target, ok, millis() - started);
   }
 };
 } // namespace onchip

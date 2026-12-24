@@ -45,6 +45,17 @@ function fixture() {
   state.wasm={source:Buffer.from([0,97,115,109,1,0,0,0]),sourceGeneration:1,upload:null};
   const native=text=>{
     if(state.override) { const answer=state.override(text); if(answer!==undefined) return answer; }
+    if(text==='bulk api') return state.bulk?'Bulk v1 cells=64 bytes=3072 timeout=120':'Error: unknown command';
+    if(text.startsWith('bulk ')) {
+      const [,kind,id,base,size,sha,payload]=text.split(' '), data=Buffer.from(payload,'hex');
+      assert.equal(data.length,+size); assert.equal(digest(data),sha);
+      if(state.badBlock) {state.badBlock=false; return 'RESEND '+sha.slice(0,16);}
+      const prefix=kind==='data'?'data':kind==='wasm'?'source wasm':'source';
+      let result;
+      for(let i=0;i<data.length;i+=48)
+        result=native(prefix+' chunk '+id+' '+(+base+i/48)+' '+data.subarray(i,i+48).toString('hex'));
+      return result;
+    }
     if(text==='source api runtimes') return state.wasmEnabled?'Runtimes lua-5.5.1/named-commands-v1 wamr-2.4.1/meshcore-v1':'Runtimes lua-5.5.1/named-commands-v1';
     const wasm=text.startsWith('source wasm ');
     if(wasm && !state.wasmEnabled) return 'Error: Wasm runtime unavailable in this build';
@@ -155,7 +166,7 @@ function fixture() {
           assert.equal(path,'/admin/backup?id='+digest(state.nodeBackup).slice(0,16));
           return {ok:true,status:200,arrayBuffer:async()=>state.nodeBackup};
         }
-        assert(/^[\x20-\x7e]{1,162}$/.test(options.body),'Native command framing must fit');
+        assert(/^[\x20-\x7e]{1,162}$/.test(options.body)||(/^bulk /.test(options.body)&&options.body.length<6272),'Native command framing must fit');
         const result=native(options.body);
         return {ok:true,status:200,text:async()=>result};
       } finally {state.activeRequests--;}
@@ -479,6 +490,16 @@ async function tests() {
   assert.equal(f.requests.length,expired,'Local expiry must stop sending the old token');
   assert.equal(f.element('refresh').disabled,true);
   assert.equal(f.state.maxRequests,1,'UI workflows must serialize the shared command mailbox');
+  const bulk=fixture(); await bulk.login(); await bulk.element('inventory').click();
+  bulk.state.bulk=true; bulk.state.badBlock=true;
+  bulk.element('source').value=' '.repeat(4096);
+  await bulk.element('source-stage').click();
+  assert.deepEqual(bulk.requests.filter(r=>r.body?.startsWith('bulk lua ')).map(r=>+r.body.split(' ')[4]),[3072,3072,1024]);
+  assert.equal(bulk.state.upload.next,86);
+  let polls=0;
+  bulk.state.override=text=>text==='source status'?(++polls===1?'gen=1 state=pending; Error: live retry pending':'gen=1 state=failed; Error: source rejected'):undefined;
+  await bulk.run("sourceOutcome('test','old')");
+  assert.equal(polls,2);assert.match(bulk.element('result').textContent,/source rejected/);
   const resumed=fixture(); await resumed.login(); await resumed.element('inventory').click();
   resumed.element('source').value="function hello(name) reply(name) end\n--"+'r'.repeat(100);
   const original=resumed.element('source').value;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "PacketPrograms.h"
+#include "DeploymentFile.h"
 #include "../../firmware/runtime/PacketPrograms.h"
 #include "PacketProgramWorker.h"
 #include "PacketReports.h"
@@ -23,8 +24,7 @@ uint32_t clockUs() {
 }
 class Store final : public PacketProgramStore {
   static void path(uint8_t slot, uint8_t file, char (&text)[48]) {
-    if (file == PacketProgramUpload) snprintf(text, sizeof(text), "/command-bot/packet-%u.stage", slot);
-    else snprintf(text, sizeof(text), "/command-bot/packet-%u-%u.bin", slot, file);
+    snprintf(text, sizeof(text), "/command-bot/packet-%u-%u.bin", slot, file);
   }
 public:
   bool journal(uint8_t slot, PacketProgramRecord &record, bool write) override {
@@ -63,21 +63,10 @@ public:
     if (!file) return false;
     size = file.size(); return true;
   }
-  bool truncate(uint8_t slot, uint8_t index) override {
+  bool writeBlock(uint8_t slot, uint8_t index, size_t offset, const uint8_t *bytes, size_t size) override {
     char text[48]; path(slot, index, text);
-    auto file = SPIFFS.open(text, "w");
-    if (!file) return false;
-    file.flush(); file.close();
-    auto actual = SPIFFS.open(text, "r");
-    return actual && actual.size() == 0;
-  }
-  bool append(uint8_t slot, uint8_t index, const uint8_t *bytes, size_t size) override {
-    char text[48]; path(slot, index, text);
-    auto file = SPIFFS.open(text, "r+");
-    if (!file || file.size() > PacketProgramSourceLimit || size > PacketProgramSourceLimit - file.size()) return false;
-    if (!file.seek(file.size())) return false;
-    const bool ok = file.write(bytes, size) == size;
-    file.flush(); return ok;
+    return writeDeploymentBlock(text, offset, bytes, size) &&
+           verifyDeploymentBlock(text, offset, bytes, size);
   }
   void digest(const uint8_t *bytes, size_t size, uint8_t output[32]) override {
     mesh::Utils::sha256(output, 32, bytes, size);
@@ -152,7 +141,7 @@ public:
     compute_.charge(started, clockUs());
     head_ = (head_ + 1) % 8; --count_;
   }
-  uint32_t waitMs() { return count_ ? (compute_.waitUs(clockUs()) + 999) / 1000 : UINT32_MAX; }
+  uint32_t waitMs() { return std::min(programs.uploadWaitMs(), count_ ? (compute_.waitUs(clockUs()) + 999) / 1000 : UINT32_MAX); }
 };
 std::unique_ptr<Service> service;
 }

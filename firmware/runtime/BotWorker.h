@@ -19,15 +19,23 @@
 
 namespace onchip {
 constexpr char BotStagedSourcePath[] = "/command-bot/staged.lua";
-// Covers the staged-file read and its SHA-256.
+// Bound a stalled filesystem independently of a large, progressing read.
 constexpr uint32_t BotSourceReadBudgetMs = ONCHIP_BOT_COMPACT_PROFILE ? 100 : 500;
-constexpr uint32_t BotSourceCopyBudgetMs = 2000;
+constexpr uint32_t BotSourceReadTotalMs = ONCHIP_BOT_COMPACT_PROFILE ? 100 : 2000;
+constexpr size_t BotSourceReadBytes = 1024;
+inline const char *botSourceSlot(bool wasm, uint8_t slot) {
+  static const char *const paths[][3] = {
+    {"/command-bot/a.lua", "/command-bot/b.lua", "/command-bot/c.lua"},
+    {"/command-bot/wa.lua", "/command-bot/wb.lua", "/command-bot/wc.lua"}
+  };
+  return slot < 3 ? paths[wasm][slot] : nullptr;
+}
 
 class BotWorker {
 public:
   static const size_t StorageBytes;
   enum Runtime : uint8_t { Lua, Wasm, Diagnostics, RuntimeCount };
-  enum class Operation : uint8_t { Invoke, Stage, Activate, StageFile, CopyFile, Event, RemoveWasm, Recover };
+  enum class Operation : uint8_t { Invoke, Stage, Activate, StageFile, Event, RemoveWasm, Recover };
   struct Result {
     Operation operation = Operation::Invoke;
     bool ok = false;
@@ -78,13 +86,13 @@ public:
   bool completeReminder(uint32_t id, BotReminderState outcome);
   bool invoke(const BotEvent &event, uint32_t job = 0);
   bool stage(const char *source, size_t size, uint32_t publication = 0);
-  bool stageFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication = 0);
-  bool copyFile(const char *from, const char *to, size_t expectedSize, uint32_t publication = 0);
+  bool stageFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication = 0,
+                 const char *path = BotStagedSourcePath);
 #if ONCHIP_BOT_SINGLE_SESSION
   bool recoverSource();
   bool sourceSuspended() const;
 #endif
-  bool activate(uint32_t publication = 0);
+  bool activate(uint32_t publication = 0, BotWorker *validated = nullptr);
   bool removeWasm(uint32_t publication = 0);
   // Dispatch-thread namespace reservation; validation never activates a program.
   uint32_t reserveSourcePublication(const BotWorker *validator, bool wasm,
@@ -113,6 +121,8 @@ public:
   bool pollPackageFetch(BotHttpsFetchResult &result);
   void cancelPackageFetch();
   // Dispatch-thread entry, called only by the authenticated mast backend.
+  uint32_t dataUploadWait(uint32_t now) const;
+  void expireDataUpload(uint32_t now);
   void dataCommand(const char *command, char *reply, size_t capacity);
   ~BotWorker() { stop(); }
 
@@ -140,7 +150,6 @@ private:
   static void ioEntry(void *context);
   static void netEntry(void *context);
   bool loadStagedFile();
-  bool copySourceFile();
   bool sourceMutationAllowed(uint32_t publication) const;
   bool claimSourceMutation(uint32_t publication);
   uint8_t invocationRuntimes(const BotEvent &event) const;

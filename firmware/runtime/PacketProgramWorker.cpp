@@ -44,6 +44,7 @@ struct PacketProgramWorker::Impl {
   PacketProgramStore &store;
   Factory factory;
   Request request;
+  TransferBlock block;
   Result result;
   PacketProgram *retired = nullptr;
 #ifdef ARDUINO_ARCH_ESP32
@@ -62,13 +63,17 @@ struct PacketProgramWorker::Impl {
     const uint64_t started = clockUs();
     constexpr uint64_t InstallDeadlineUs = 2000000;
     const size_t size = r.source.size;
-    if (r.slot >= packet_engine::EngineLimit || r.from > PacketProgramUpload ||
-        r.to >= PacketProgramEmpty || !size || size > PacketProgramSourceLimit ||
+    if (r.slot >= packet_engine::EngineLimit || r.file >= PacketProgramEmpty || !size || size > PacketProgramSourceLimit ||
         unsigned(r.source.runtime) > unsigned(PacketProgramRuntime::Wasm)) {
       fail("packet loader request invalid"); return;
     }
+    if (r.bytes) {
+      result.ok = store.writeBlock(r.slot, r.file, r.offset, r.bytes, size);
+      block.clear();
+      return;
+    }
     size_t actual;
-    if (!store.length(r.slot, r.from, actual) || actual != size) {
+    if (!store.length(r.slot, r.file, actual) || actual != size) {
       fail("packet source file size differs from saved size"); return;
     }
 #ifdef ARDUINO_ARCH_ESP32
@@ -79,7 +84,7 @@ struct PacketProgramWorker::Impl {
     std::unique_ptr<uint8_t[]> source(new (std::nothrow) uint8_t[size]);
 #endif
     if (!source) { fail("packet source memory allocation failed"); return; }
-    if (!store.read(r.slot, r.from, 0, source.get(), size)) {
+    if (!store.read(r.slot, r.file, 0, source.get(), size)) {
       fail("packet source read failed"); return;
     }
     if (clockUs() - started > InstallDeadlineUs) {
@@ -93,19 +98,6 @@ struct PacketProgramWorker::Impl {
     if (!result.program) { fail("packet runtime memory allocation failed"); return; }
     if (!result.program->load(r.source.runtime, source.get(), size,
                               result.error, sizeof(result.error))) return;
-    if (r.copy) {
-      if (!store.truncate(r.slot, r.to) || !store.append(r.slot, r.to, source.get(), size)) {
-        fail("packet durable source write failed"); return;
-      }
-      if (!store.length(r.slot, r.to, actual) || actual != size ||
-          !store.read(r.slot, r.to, 0, source.get(), size)) {
-        fail("packet durable source readback failed"); return;
-      }
-      store.digest(source.get(), size, digest);
-      if (memcmp(digest, r.source.hash, sizeof(digest))) {
-        fail("packet durable source readback SHA256 differs"); return;
-      }
-    }
     if (clockUs() - started > InstallDeadlineUs) { fail("packet installation exceeded 2 s"); return; }
     result.ok = true;
   }
@@ -153,10 +145,18 @@ bool PacketProgramWorker::submit(const Request &request) {
   // Idle: any earlier task has already cleared `live` and made its last
   // access to the shared state.
   impl_->request = request;
+  if (request.bytes) {
+    if (!request.source.size || request.source.size > TransferBytes ||
+        request.offset > PacketProgramSourceLimit - request.source.size ||
+        !impl_->block.acquire(0)) return false;
+    memcpy(impl_->block.bytes.get(), request.bytes, request.source.size);
+    impl_->request.bytes = impl_->block.bytes.get();
+  }
   impl_->live.store(true, std::memory_order_release);
   impl_->state.store(Impl::Pending, std::memory_order_release);
 #ifdef ARDUINO_ARCH_ESP32
-  if (xTaskCreate(Impl::entry, "mesh-packet-load", 16384, impl_, 1, &impl_->task) != pdPASS) {
+  if (xTaskCreate(Impl::entry, "mesh-packet-load", request.bytes ? 6144 : 16384, impl_, 1, &impl_->task) != pdPASS) {
+    impl_->block.clear();
     impl_->live.store(false, std::memory_order_release);
     impl_->state.store(Impl::Idle, std::memory_order_release);
     return false;

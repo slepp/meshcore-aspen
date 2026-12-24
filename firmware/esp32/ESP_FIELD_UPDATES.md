@@ -6,6 +6,12 @@ partition, checks the complete image, then selects it for the next boot.
 Uploading does not reboot the radio. NVS, SPIFFS, role identities, stored bot
 source, WiFi settings, bootloader and partition table are not uploaded or erased.
 Download and check an [encrypted node backup](../../NODE_BACKUP.md) before changing firmware.
+Finish any Lua or Wasm transfer before installing older firmware. Check
+`source status` and `source wasm status`. To discard an unfinished upload,
+use `source cancel` or `source wasm cancel`. The selected programs stay in
+place. Older firmware cannot load the selection while a block upload is in
+progress. After upgrading from a version that used scratch files, restart
+any unfinished upload from the beginning.
 Schedule a low-traffic maintenance window: flash writes can delay radio dispatch
 even though the upload runs outside the dispatch task.
 The XIAO layout has app0 at `0x10000` and app1 at `0x340000`, each

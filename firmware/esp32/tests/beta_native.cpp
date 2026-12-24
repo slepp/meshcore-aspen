@@ -90,6 +90,8 @@ struct BetaFixture {
       rolesActive = true;
     }
     step();
+    // Worker scheduling follows wall time while radio timers use the test clock.
+    for (unsigned i = 0; bot.publicKey() && !bot.sourceReady() && i < 1000; ++i) step(1);
   }
   ~BetaFixture() {
     if (rolesActive) {
@@ -119,13 +121,13 @@ struct BetaFixture {
   }
   Bytes send(Peer &peer, const char *text, bool login, bool flood = true, uint8_t width = 1,
              bool terminate = true, unsigned ticks = 100, uint8_t requestType = 0,
-             uint8_t anonymousType = 0) {
+             uint8_t anonymousType = 0, size_t binarySize = 0) {
     uint8_t secret[32];
     peer.self_id.calcSharedSecret(secret, management.publicKey());
     Bytes data(login ? 4 : 5);
     queued_tx::put32(data.data(), ++peer.timestamp);
     if (!login) data[4] = anonymousType ? anonymousType : requestType ? requestType : 4;
-    data.insert(data.end(), text, text + strlen(text) + (terminate ? 1 : 0));
+    data.insert(data.end(), text, text + (binarySize ? binarySize : strlen(text) + (terminate ? 1 : 0)));
     auto *packet = login || anonymousType
         ? peer.createAnonDatagram(PAYLOAD_TYPE_ANON_REQ, peer.self_id,
                                   mesh::Identity(management.publicKey()), secret, data.data(), data.size())
@@ -1080,7 +1082,93 @@ static void public_users_and_private_routes() {
     assert(f.send(publicUser, "source cancel", false, true, width).empty());
     assert(f.action("source status") == progress);
   }
+  const std::string key = encode(hash, 8);
+  const std::string block = "bulk lua " + id + " 0 96 " + encode(hash, 32);
+  const auto sendPart = [&](uint8_t index, char byte, uint8_t length = 48) {
+    Bytes part(hash, hash + 8);
+    part.push_back(index);
+    part.push_back(length);
+    part.insert(part.end(), length, byte);
+    assert(f.send(owner, reinterpret_cast<const char *>(part.data()), false, true, 3,
+                  false, 3, MastAdmin::Window::PackedPart, 0, part.size()).empty());
+  };
+  const auto check = [&](const std::string &expected) {
+    const auto ack = f.send(owner, block.c_str(), false, true, 3);
+    assert(ack.size() > 5 && std::string(ack.begin() + 5, ack.end()).find(expected) == 0);
+  };
+  const auto api = f.send(owner, "bulk api", false, true, 3);
+  assert(std::string(api.begin() + 5, api.end()).find("Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512") == 0);
+  const auto reservation = f.send(owner, "bulk reserve", false, true, 3);
+  assert(std::string(reservation.begin() + 5, reservation.end()).find("Reserved 512") == 0);
+  const auto ceiling = owner.timestamp + 512;
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling);
+  const auto beforeParts = identity_test::commits;
+  sendPart(1, ' ');
+  sendPart(1, ' ');
+  assert(identity_test::commits == beforeParts);
+  check("MISS " + key + " 0000000000000001");
+  sendPart(0, 'x');
+  check("RESEND " + key);
+  // A retry with different text cannot use an already consumed timestamp.
+  --owner.timestamp;
+  assert(f.send(owner, "source cancel", false, true, 3).empty());
+  assert(identity_test::commits == beforeParts);
+  sendPart(1, ' ');
+  timeMs += TransferIdleMs;
+  check("MISS " + key + " 0000000000000003");
+  const auto compressed = [&](const Bytes &data, unsigned raw, const std::string &expected) {
+    Bytes part(hash, hash + 8);
+    part.push_back(0);
+    part.push_back(data.size());
+    part.insert(part.end(), data.begin(), data.end());
+    assert(f.send(owner, reinterpret_cast<const char *>(part.data()), false, true, 3,
+                  false, 3, MastAdmin::Window::PackedPart, 0, part.size()).empty());
+    auto header = "bulk lua " + id + " 0 " + std::to_string(data.size()) + " " +
+                  encode(hash, 32) + " lz4=" + std::to_string(raw);
+    const auto ack = f.send(owner, header.c_str(), false, true, 3);
+    assert(ack.size() > 5 && std::string(ack.begin() + 5, ack.end()).find(expected) == 0);
+  };
+  // One literal, a 90-byte overlapping match and five final literals.
+  const Bytes spaces{0x1f, ' ', 1, 0, 71, 0x50, ' ', ' ', ' ', ' ', ' '};
+  compressed(spaces, TransferBytes + 1, "Error: invalid LZ4 source block");
+  compressed(spaces, 95, "RESEND " + key);
+  for (Bytes bad : {Bytes{0xf0, 255}, Bytes{0x10, ' ', 1}, Bytes{0x1f, ' ', 1, 0, 255},
+                    Bytes{0x10, ' ', 0, 0}, Bytes{0x10, ' ', 2, 0}}) {
+    compressed(bad, 96, "RESEND " + key);
+  }
+  auto corrupt = spaces;
+  corrupt.back() = 'x';
+  compressed(corrupt, 96, "RESEND " + key);
+  assert(f.action("source status").find("next=0/2") != std::string::npos);
+  compressed(spaces, 96, "ACK " + id + " next=2");
+  // A lost final receipt can also be recovered with an uncompressed duplicate.
+  sendPart(0, ' ', 96);
+  check("ACK " + id + " next=2");
+  MastAdmin::Window window;
+  Bytes packed(155, 0);
+  packed[8] = 61;
+  packed[9] = 144;
+  packed[10] = 0xc0;
+  packed[154] = 1;
+  assert(!window.part(packed.data(), packed.size()));
+  packed[154] = 0;
+  packed[8] = 62;
+  assert(!window.part(packed.data(), packed.size()));
+  packed[8] = 61;
+  assert(!window.part(packed.data(), 153));
+  assert(window.part(packed.data(), packed.size()));
+  assert(window.lengths[61] == 48 && window.lengths[63] == 48);
+  assert(window.block.bytes[61 * 48] == 0xc0 && window.block.bytes[63 * 48] == 0);
+  packed[9] = 49;
+  assert(window.part(packed.data(), 59) && window.lengths[62] == 1);
   assert(!f.send(owner, "source cancel", false, true, 3).empty());
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling);
+  timeMs += 1100;
+  // A fresh login cannot reclaim even an unused number from the range.
+  assert(f.send(owner, "mast-pass-12", true, true, 3).empty());
+  owner.timestamp = ceiling;
+  assert(!f.send(owner, "mast-pass-12", true, true, 3).empty());
+  assert(f.management.admin().lastTimestamp(owner.self_id.pub_key) == ceiling + 1);
   timeMs += 61000;
   const auto advert = publicUser.advert();
   f.mux.received(advert.data(), advert.size(), -90, 5);
@@ -1134,7 +1222,7 @@ static void origin_path_policy() {
   puts("PASS durable management origin width independent of native role selection; "
        "requester-width return PATH preserved, no role-journal change");
 }
-static void source_copy_limits() {
+static void source_slot_limits() {
   BotWorker worker;
   assert(worker.begin());
   const auto poll = [&]() {
@@ -1143,30 +1231,30 @@ static void source_copy_limits() {
       if (worker.poll(result)) return result;
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    assert(false && "Source copy worker did not complete");
+    assert(false && "Source slot worker did not complete");
     return result;
   };
-  const char *from = "/command-bot/upload.lua";
-  filesystem_test::files[from] = Bytes(BotSourceStageLimit, ' ');
-  assert(!worker.copyFile("/unapproved", BotStagedSourcePath, 1));
-  assert(!worker.copyFile(from, "/unapproved", 1));
-  assert(!worker.copyFile(from, BotStagedSourcePath, BotSourceStageLimit + 1));
-  assert(worker.copyFile(from, BotStagedSourcePath, BotSourceStageLimit));
-  assert(poll().ok);
-  assert(filesystem_test::files[from] == filesystem_test::files[BotStagedSourcePath]);
-  filesystem_test::writeLimit = 1;
-  assert(worker.copyFile(from, BotStagedSourcePath, BotSourceStageLimit));
+  const auto path = botSourceSlot(false, 0);
+  const auto before = filesystem_test::files;
+  auto &file = filesystem_test::files[path];
+  file.assign(BotSourceStageLimit, ' ');
+  uint8_t hash[32];
+  mesh::Utils::sha256(hash, 32, file.data(), file.size());
+  assert(!worker.stageFile(1, hash, 0, "/unapproved"));
+  assert(!worker.stageFile(BotSourceStageLimit + 1, hash, 0, path));
+  filesystem_test::readDelayMs = BotSourceReadBudgetMs;
+  assert(worker.stageFile(file.size(), hash, 0, path));
   auto result = poll();
-  assert(!result.ok && strstr(result.error, "write incomplete"));
-  filesystem_test::writeLimit = SIZE_MAX;
-  filesystem_test::readDelayMs = BotSourceCopyBudgetMs;
-  assert(worker.copyFile(from, BotStagedSourcePath, BotSourceStageLimit));
-  result = poll();
   filesystem_test::readDelayMs = 0;
   assert(!result.ok && strstr(result.error, "deadline"));
+  file[0] ^= 1;
+  assert(worker.stageFile(file.size(), hash, 0, path));
+  result = poll();
+  assert(!result.ok && strstr(result.error, "SHA-256"));
+  filesystem_test::files = before;
   assert(worker.activate() && !poll().ok);
   worker.stop();
-  puts("PASS source copy worker: exact 4 KiB, restricted paths, short write and deadline failure");
+  puts("PASS source slot worker: restricted paths, digest and deadline failure");
 }
 static void upload(BetaFixture &f, const std::string &source, bool enabled = true, bool wait = true,
                    const std::function<std::string(const char *)> &transport = {},
@@ -1192,6 +1280,8 @@ static void upload(BetaFixture &f, const std::string &source, bool enabled = tru
   assert(committed.find("Accepted") == 0);
   if (!wait) return;
   f.step(300);
+  for (unsigned i = 0; i < 2500 && f.action("source status").find("state=pending;") != std::string::npos; ++i)
+    f.step(1);
   const auto status = action("source status");
   const char *expected = enabled ? "durably saved and active" : "bot disabled";
   if (status.find(expected) == std::string::npos) fprintf(stderr, "%s\n", status.c_str());
@@ -1234,6 +1324,8 @@ static void sourceSetJournalLifecycle() {
     return encode(hash, sizeof(hash));
   };
   const auto readback = [](BetaFixture &f) {
+    for (unsigned i = 0; i < 2500 && !f.bot.sourceDeploymentReady(); ++i) f.step(1);
+    assert(f.bot.sourceDeploymentReady());
     std::string source;
     for (unsigned i = 0; i < (BotLuaSourceLimit + 47) / 48; ++i) {
       const auto reply = f.action(("source read " + std::to_string(i)).c_str());
@@ -1293,7 +1385,7 @@ static void sourceSetJournalLifecycle() {
       f.step(1);
       const auto status = f.action("source status");
       sawValidation |= status.find("verifying source; activation not committed") != std::string::npos;
-      if (sawValidation && status.find("copying bounded source; activation not committed") != std::string::npos) {
+      if (sawValidation && status.find("source durably saved; live activation pending") != std::string::npos) {
         assert(f.bot.jobsInUse());
         survivedVerification = true;
       }
@@ -1499,7 +1591,80 @@ static void packageMetadataLifecycle() {
   assert(f.action("source cancel").find("Upload cancelled") == 0);
   assert(f.action("source status").find("upload=none") != std::string::npos);
 }
+static void block_progress() {
+  const auto files = filesystem_test::files;
+  const auto records = identity_test::durable;
+  std::string source = "function bulk_test() return 'ok' end\n";
+  source.resize(BotLuaSourceLimit, ' ');
+  uint8_t digest[32];
+  mesh::Utils::sha256(digest, 32, reinterpret_cast<const uint8_t *>(source.data()), source.size());
+  const auto hash = encode(digest, 32), id = hash.substr(0, 16);
+  const auto begin = "source begin " + id + " " + std::to_string(source.size()) + " " + hash;
+  const auto send = [&](BetaFixture &f, size_t index) {
+    const auto offset = index * TransferCell;
+    const auto cell = "source chunk " + id + " " + std::to_string(index) + " " +
+        encode(reinterpret_cast<const uint8_t *>(source.data() + offset),
+               std::min(TransferCell, source.size() - offset));
+    const bool buffered = (index + 1) % TransferCells && offset + TransferCell < source.size();
+    assert(f.action(cell.c_str()) == "ACK " + id + " next=" + std::to_string(index + 1) +
+                                     (buffered ? " buffered" : ""));
+  };
+  static unsigned writes;
+  writes = 0;
+  {
+    BetaFixture f;
+    assert(f.action(begin.c_str()) == "ACK " + id + " next=0");
+    for (size_t i = 0; i + 1 < TransferCells; ++i) send(f, i);
+    filesystem_test::writeLimit = 0;
+    const auto fullCell = " " + encode(reinterpret_cast<const uint8_t *>(source.data() + 48), 48);
+    assert(f.action(("source chunk " + id + " 63" + fullCell).c_str()).find("Error: incomplete") == 0);
+    filesystem_test::writeLimit = SIZE_MAX;
+    assert(f.action(("source chunk " + id + " 64" + fullCell).c_str()).find("Error: previous block") == 0);
+    assert(f.action(begin.c_str()) == "ACK " + id + " next=0");
+    filesystem_test::afterWrite = [] { ++writes; };
+    const auto before = identity_test::commits;
+    for (size_t i = 0; i < TransferCells; ++i) {
+      assert(writes == 0 && identity_test::commits == before);
+      send(f, i);
+    }
+    send(f, TransferCells);
+    assert(writes == 1 && identity_test::commits == before + 1);
+  }
+  {
+    BetaFixture f;
+    assert(f.action(begin.c_str()) == "ACK " + id + " next=64");
+    for (size_t i = TransferCells; i * TransferCell < source.size(); ++i) send(f, i);
+    const auto expected = (source.size() + TransferBytes - 1) / TransferBytes;
+    assert(writes == expected);
+    const auto uploaded = filesystem_test::files;
+    assert(f.action(("source commit " + id).c_str()).find("Accepted") == 0);
+    f.step(600);
+    assert(f.action("source hash").find(hash) != std::string::npos);
+    assert(f.action("source status").find("state=active;") != std::string::npos);
+    assert(writes == expected && filesystem_test::files == uploaded);
+    filesystem_test::afterWrite = nullptr;
+    assert(f.action("source remove").find("Accepted") == 0);
+    identity_test::eagerWrites = identity_test::failCommit = true;
+    f.step(400);
+    identity_test::failCommit = identity_test::eagerWrites = false;
+    assert(f.action(begin.c_str()).find("readback uncertain") != std::string::npos);
+    assert(f.action("source retry").find("Accepted") == 0);
+    f.step(400);
+    assert(f.action("source status").find("active=3") != std::string::npos);
+    assert(f.action("source rollback").find("Accepted") == 0);
+    f.step(600);
+    assert(f.action("source hash").find(hash) != std::string::npos);
+    assert(filesystem_test::files == uploaded);
+  }
+  identity_test::durable = records;
+  filesystem_test::files = files;
+  puts("PASS full-size source: page groups, durable resume, verified activation without file writes");
+}
 static void interrupted_upload() {
+  const char *obsolete[] = {"/command-bot/upload.lua", "/command-bot/wupload.lua",
+                            "/packet-0.stage", "/packet-1.stage", "/cloudroom.stage"};
+  for (auto path : obsolete) filesystem_test::files[path] = {1, 2};
+  filesystem_test::files["/packet-0-0.bin"] = {42};
   const std::string source = "module('stored',function() return {text='resumed'} end) "
       "function custom() reply(require('stored').text) end command('custom','','Resumed')" + std::string(90, ' ');
   uint8_t digest[32];
@@ -1513,6 +1678,8 @@ static void interrupted_upload() {
   };
   {
     BetaFixture f;
+    for (auto path : obsolete) assert(!filesystem_test::files.count(path));
+    assert(filesystem_test::files.at("/packet-0-0.bin") == Bytes{42});
     assert(f.action("source api") == "API named-commands-v1 lua=5.5.1 commands=" + std::to_string(BotCommandLimit) +
         " arguments=4 source-bytes=" + std::to_string(BotLuaSourceLimit) + " runtime=shared-v1 jobs=" +
         std::to_string(BotJobLimit) + " kv=2 sleep=1 mesh=dm,wait,trace,advert rpc=1");
@@ -1612,9 +1779,11 @@ static void interrupted_upload() {
     auto conflict = chunk(0);
     conflict.back() = conflict.back() == '0' ? '1' : '0';
     assert(f.action(conflict.c_str()).find("Error: conflicting") == 0);
-    filesystem_test::writeLimit = 1;
-    assert(f.action(chunk(1).c_str()).find("Error: incomplete") == 0);
-    filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
+    assert(f.action("source status").find("next=0/") != std::string::npos);
+    timeMs += TransferIdleMs;
+    f.step(1);
+    assert(f.action(chunk(1).c_str()).find("Error: expected chunk 0") == 0);
+    assert(f.action(chunk(0).c_str()).find("next=1 buffered") != std::string::npos);
   }
   // Web controls must remain available while a durable upload is interrupted.
   const auto authenticated_web = [](bool installCommands = false) {
@@ -1670,9 +1839,11 @@ static void interrupted_upload() {
     slow.readDelay = 2000;
     assert(server.routes.at("/admin/command").handler(&slow) == ESP_OK);
     assert(slow.status == "400 Bad Request");
-    const auto execute = [&](const char *text, bool failSend = false, unsigned dispatchDelay = 0) {
+    const auto execute = [&](const char *text, bool failSend = false, unsigned dispatchDelay = 0,
+                             unsigned readDelay = 0) {
       httpd_req_t r;
       r.body = text; r.content_len = r.body.size();
+      if (readDelay) { r.readLimit = 512; r.readDelay = readDelay; }
       r.headers["X-Mast-Session"] = token; r.failSend = failSend;
       r.headers["Host"] = "mast.test";
       std::atomic<bool> done{false};
@@ -1817,6 +1988,36 @@ static void interrupted_upload() {
     assert(queued_tx::get32(config.data() + 4) == generation + 2 && config[16] == 7);
     close(sockets[1]); f.mux.poll(kissServer);
     if (installCommands) {
+      const std::string large(TransferBytes, ' ');
+      const auto *bytes = reinterpret_cast<const uint8_t *>(large.data());
+      uint8_t digest[32]; mesh::Utils::sha256(digest, 32, bytes, large.size());
+      const auto hash = encode(digest, 32), id = hash.substr(0, 16);
+      assert(execute("bulk api").response.find("Bulk v1") == 0);
+      assert(execute(("source begin " + id + " 3072 " + hash).c_str()).response == "ACK " + id + " next=0");
+      auto block = "bulk lua " + id + " 0 3072 " + hash + " " + encode(bytes, large.size());
+      auto damaged = block; damaged.back() = '1';
+      assert(execute(damaged.c_str(), false, 0, 250).response == "RESEND " + id);
+      const auto stalled = execute(block.c_str(), false, 0, 2000);
+      assert(stalled.status == "400 Bad Request" && stalled.response.find("transfer block") != std::string::npos);
+      assert(execute(("bulk room " + block.substr(9)).c_str()).response.find("Error:") == 0);
+      // Admission must stay exclusive until the dispatch loop consumes
+      // the writer result. A failed journal cannot advance the cursor.
+      MastAdmin::Reply pending;
+      auto &admin = f.management.admin();
+      identity_test::failCommit = true;
+      admin.bulk(block.c_str() + 5, pending);
+      identity_test::failCommit = false;
+      assert(pending.block && !admin.pollBlock(pending));
+      assert(f.action("source cancel").find("Error: source block write pending") == 0);
+      f.step(3);
+      assert(admin.pollBlock(pending) && strstr(pending.text, "progress commit failed"));
+      assert(f.action("source status").find("next=0/64") != std::string::npos);
+      const auto beforeBlock = identity_test::commits;
+      assert(execute(block.c_str()).response == "ACK " + id + " next=64");
+      assert(identity_test::commits == beforeBlock + 1);
+      assert(execute(block.c_str()).response == "ACK " + id + " next=64");
+      assert(identity_test::commits == beforeBlock + 1);
+      assert(execute("source cancel").response.find("Upload cancelled") == 0);
       const std::string source = "function hello(name) reply('Hello '..name) end";
       upload(f, source, true, true, [&](const char *text) {
         const auto response = execute(text);
@@ -1869,13 +2070,17 @@ static void interrupted_upload() {
   authenticated_web();
   {
     BetaFixture f;
-    assert(f.action(begin.c_str()).find("next=1") != std::string::npos);
+    assert(f.action(begin.c_str()).find("next=0") != std::string::npos);
+    const size_t last = (source.size() - 1) / 48;
+    for (size_t i = 0; i < last; ++i)
+      assert(f.action(chunk(i).c_str()).find(" buffered") != std::string::npos);
+    filesystem_test::writeLimit = 1;
+    assert(f.action(chunk(last).c_str()).find("Error: incomplete") == 0);
+    filesystem_test::writeLimit = SIZE_MAX;
     identity_test::failCommit = true;
-    assert(f.action(chunk(1).c_str()).find("Error: chunk progress") == 0);
+    assert(f.action(chunk(last).c_str()).find("Error: chunk progress") == 0);
     identity_test::failCommit = false;
-    assert(f.action(chunk(1).c_str()).find("next=2") != std::string::npos);
-    for (size_t i = 2; i * 48 < source.size(); ++i)
-      assert(f.action(chunk(i).c_str()).find("ACK ") == 0);
+    assert(f.action(chunk(last).c_str()).find("ACK ") == 0);
     assert(f.action(("source commit " + id).c_str()).find("Accepted") == 0);
     identity_test::failCommit = true;
     f.step(200);
@@ -2907,7 +3112,8 @@ static void runtime_management_password() {
 static void bot_facing_owner_admin() {
   BotRadioPolicy originalRadio; assert(loadBotRadioPolicy(originalRadio));
   auto radio = originalRadio; radio.airtimeMs = 3600; assert(saveBotRadioPolicy(radio));
-  BetaFixture f;
+  // The TX-gated reboot flushes every enabled role, including the repeater.
+  BetaFixture f(true);
   Peer owner, outsider;
   for (auto *peer : {&owner, &outsider}) {
     const auto advert = peer->advert();
@@ -2926,7 +3132,21 @@ static void bot_facing_owner_admin() {
   assert(command(outsider, "!admin role name management Unauthorized").find("not granted") != std::string::npos);
   assert(command(outsider, "!admin role advert management zerohop").find("not granted") != std::string::npos);
   assert(f.action(("trust " + encode(owner.self_id.pub_key, 32)).c_str()).find("Saved") == 0);
-  assert(command(owner, "!admin bot status").find("bot applied=1") == 0);
+  {
+    auto &admin = f.management.admin();
+    const auto prior = admin.startTimestamp(owner.self_id.pub_key, 1);
+    assert(prior);
+    timeMs += 61000; f.radio.sent.clear();
+    const auto wire = owner.command(f.bot.publicKey(), "!admin bot status", 3, {0x31, 0x32, 0x33});
+    f.mux.received(wire.data(), wire.size(), -91, 6); f.step(25);
+    assert(owner.replies(f.bot.publicKey(), f.radio).empty());
+    bool accepted = false;
+    assert(admin.pollTimestamp(prior, accepted) && accepted);
+    f.step();
+    const auto replies = owner.replies(f.bot.publicKey(), f.radio);
+    assert(replies.size() == 1 && replies[0].find("bot applied=1") == 0);
+    assert(!admin.savingTimestamp());
+  }
   const auto grants = identity_test::durable;
   assert(command(owner, "!admin bot discovery on").find("Saved and applied") == 0);
   assert(f.action("bot discovery").find("saved=1 live=1") != std::string::npos);
@@ -3240,6 +3460,40 @@ struct MastReplayStorageTest {
       MastAdmin restarted;
       assert(restarted.loadReplay()); expect(restarted, 2000);
       assert(filesystem_test::files.size() == 2 && identity_test::usedEntries() == 318);
+      // Native writes complete inline, but dispatch must consume the receipt
+      // before a new timestamp can become visible or another save can start.
+      restarted.ready_ = true;
+      const auto *key = replay.peers[0].key;
+      assert(!restarted.startTimestamp(key, 2000));
+      const auto ticket = restarted.startTimestamp(key, 2001);
+      assert(ticket);
+      assert(restarted.lastTimestamp(key) == 2000);
+      assert(!restarted.startTimestamp(key, 2002));
+      restarted.finishTimestamp(false);
+      assert(restarted.savingTimestamp() && !restarted.startTimestamp(key, 2002));
+      bool accepted = false;
+      assert(restarted.pollTimestamp(ticket, accepted) && accepted);
+      assert(restarted.lastTimestamp(key) == 2001);
+      assert(restarted.pollTimestamp(ticket, accepted) && !accepted);
+      psram_test::failAfter = 0;
+      const auto fallback = restarted.startTimestamp(key, 2002);
+      psram_test::failAfter = -1;
+      assert(fallback && restarted.pollTimestamp(fallback, accepted) && accepted);
+      assert(restarted.lastTimestamp(key) == 2002);
+      const auto cancelled = restarted.startTimestamp(key, 2003);
+      assert(cancelled);
+      restarted.abandonTimestamp(cancelled);
+      restarted.finishTimestamp(false);
+      assert(!restarted.savingTimestamp() && restarted.lastTimestamp(key) == 2003);
+      filesystem_test::writeLimit = 1;
+      const auto failedTicket = restarted.startTimestamp(key, 2004);
+      assert(failedTicket && failedTicket != ticket);
+      assert(restarted.pollTimestamp(ticket, accepted) && !accepted);
+      assert(restarted.pollTimestamp(failedTicket, accepted) && !accepted && !restarted.ready());
+      assert(!restarted.startTimestamp(key, 2005));
+      clear();
+      MastAdmin recovered;
+      assert(recovered.loadReplay()); expect(recovered, 2003);
     }
     clear();
     identity_test::durable = baseline; filesystem_test::files = files;
@@ -3515,7 +3769,9 @@ static void management_native_acl() {
       identity_test::failCommit = failure == 0;
       identity_test::afterCommit = failure == 1 ? +[] { identity_test::failRead = true; } :
           failure == 2 ? +[] { identity_test::durable.at({"mc-mast-admin", "replay"})[8] ^= 1; } : nullptr;
-      assert(!f.management.admin().rememberTimestamp(owners[4].self_id.pub_key, timestamp));
+      const auto failed = f.management.admin().startTimestamp(owners[4].self_id.pub_key, timestamp);
+      bool accepted = true;
+      assert(failed && f.management.admin().pollTimestamp(failed, accepted) && !accepted);
       assert(!f.management.admin().ready());
       identity_test::failCommit = identity_test::failRead = false; identity_test::afterCommit = nullptr;
     }
@@ -3848,8 +4104,17 @@ int main(int argc, char **argv) {
     native_bot_discovery_limits();
     return 0;
   }
-  source_copy_limits();
+  source_slot_limits();
   assert(saveRoleProfile({0}) && saveBotEnabled(true));
+  block_progress();
+  if (argc == 2 && !strcmp(argv[1], "--transfer-test")) {
+    public_users_and_private_routes();
+    interrupted_upload();
+    packageMetadataLifecycle();
+    live_source_retry();
+    selected_source_boot_health();
+    return 0;
+  }
   service_names_without_app_roles();
   automatic_adverts();
   renamed_role_adverts();

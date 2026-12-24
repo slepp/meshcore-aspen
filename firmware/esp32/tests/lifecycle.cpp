@@ -1118,14 +1118,37 @@ static void reconstruction() {
     }
   }
   assert(identity_test::durable == identities);
+  // A clean repeater can restart without rewriting its preferences.
+  const auto prefs = filesystem_test::files.at("/repeater/prefs.json");
   filesystem_test::writeLimit = 0;
+  assert(onchip::repeaterRadio().getQueuedRadioStats(previous));
+  assert(onchip::requestLifecycle(Role::Repeater, LifecycleAction::Reboot));
+  f.step(2);
+  assert(onchip::rolePhase(Role::Repeater) == RolePhase::Running);
+  assert(onchip::repeaterRadio().getQueuedRadioStats(after) &&
+         previous.generation != after.generation);
+  assert(filesystem_test::files.at("/repeater/prefs.json") == prefs);
+
+  // Losing the file forces a save. Refuse the reboot until it succeeds.
+  filesystem_test::files.erase("/repeater/prefs.json");
   assert(onchip::repeaterRadio().getQueuedRadioStats(previous));
   assert(onchip::requestLifecycle(Role::Repeater, LifecycleAction::Reboot));
   f.step();
   assert(onchip::rolePhase(Role::Repeater) == RolePhase::Running);
   assert(onchip::repeaterRadio().getQueuedRadioStats(after) &&
          previous.generation == after.generation);
+  RadioDashboard::RoleStatus status;
+  onchip::roleStatus(Role::Repeater, status);
+  assert(status.ready && status.fault[0]);
   filesystem_test::writeLimit = SIZE_MAX;
+  assert(onchip::requestLifecycle(Role::Repeater, LifecycleAction::Reboot));
+  f.step(2);
+  onchip::roleStatus(Role::Repeater, status);
+  assert(status.ready && !status.fault[0]);
+  assert(onchip::repeaterRadio().getQueuedRadioStats(after) &&
+         previous.generation != after.generation);
+  assert(filesystem_test::files.at("/repeater/prefs.json") == prefs);
+  assert(identity_test::durable == identities);
 }
 
 static void role_storage_failures() {

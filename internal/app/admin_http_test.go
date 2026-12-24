@@ -106,16 +106,14 @@ func adminTestConfig(t *testing.T) Config {
 	cfg.AdminHTTPTokenEnv = "MESHCORE_TEST_HOST_ADMIN"
 	cfg.BotRuntime = "native_lua"
 	cfg.EnabledRoles = RoleSelection{"bot"}
-	root, err := os.MkdirTemp("", "mc-admin-http-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.StateDir = root
-	cfg.BotNativeWorker = filepath.Join(cfg.StateDir, "fixture-worker")
+	// Keep the Unix socket path short even in a deeply nested checkout.
+	root := t.TempDir()
+	t.Chdir(root)
+	cfg.StateDir = "fixture-state"
+	cfg.BotNativeWorker = filepath.Join(root, "fixture-worker")
 	if err := os.MkdirAll(filepath.Join(cfg.StateDir, "bot", "native"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	return cfg
 }
 
@@ -384,7 +382,7 @@ func TestHostAdminOwnerSocketRestrictions(t *testing.T) {
 		t.Fatal("foreign-owned or missing socket accepted")
 	}
 	link := socket + ".link"
-	if err := os.Symlink(socket, link); err != nil {
+	if err := os.Symlink(filepath.Base(socket), link); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hostOwnerCommand(ctx, link, "bot name Birch"); err == nil {

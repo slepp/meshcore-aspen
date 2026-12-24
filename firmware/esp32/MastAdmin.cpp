@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "MastAdmin.h"
+#include "DeploymentFile.h"
+#if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
+#include "CloudRoomPreferences.h"
+#endif
 #include "EspPacketPrograms.h"
 #include "ObserverConfig.h"
 #if MESHCORE_NODE_BACKUP
@@ -228,7 +232,7 @@ constexpr Help topics[] = {
     {"radio-controls", "get/set cad on|off; int.thresh 0..255; agc.reset.interval 0..1020 seconds (4s units); rxboost on|off; af 0..9; saved after reply"},
     {"autoadvert", "get autoadvert; set autoadvert on|off; saved/live device-wide startup/periodic adverts; manual app/admin adverts unchanged"},
     {"sntp", "get sntp.current|server|interval; set sntp.server HOST|off; set sntp.interval 60..86400; seconds; saved/live; current: fresh SNTP/GPS only"},
-    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system"},
+    {"syslog", "get syslog|syslog.stats; set syslog HOST[:PORT]|off; syslog test; UDP default port 514; saved/live; get diagnostics; stats system|loop|work"},
     {"mqtt", "mqtt status|uri|name|iata|prefix|audience|format|filter; FIELD VALUE; username|password|ca clear|HEX; commit|discard; reboot applies"},
     {"cloudroom", "cloudroom join CODE[@HOST]|create CODE[@HOST] NAME|convert CODE[@HOST]|invite|unlink [ALIAS]; Management RF"},
     {"cloudroom", "cloudroom 2/3: list [N]|nodes [N]|revoke ID|password [PW|open|new]|share on|off|probe [HOST]|result; help cloudroom 3", 2},
@@ -1026,12 +1030,9 @@ bool MastAdmin::saveReplay(const Replay &replay, const ExtraReplay &extra) {
     return complete && !memcmp(digest, reference.digest, sizeof(digest));
   };
   if (present && !legacy && !verifyFile(previous)) return false;
-  auto file = SPIFFS.open(ReplayFiles[next.slot], "w");
-  if (!file) return false;
-  const bool complete = file.write(reinterpret_cast<const uint8_t *>(&snapshot), sizeof(snapshot)) == sizeof(snapshot);
-  file.flush();
-  file.close();
-  if (!complete || !verifyFile(next) || memcmp(&snapshot, &check, sizeof(snapshot))) return false;
+  if (!writeDeploymentBlock(ReplayFiles[next.slot], 0,
+                            reinterpret_cast<const uint8_t *>(&snapshot), sizeof(snapshot)) ||
+      !verifyFile(next) || memcmp(&snapshot, &check, sizeof(snapshot))) return false;
   if (!mastRecord("replay", &next, sizeof(next), true, present)) return false;
   ReplayReference actual;
   if (!replayReference(actual, present, legacy) || !present || legacy ||
@@ -1110,25 +1111,17 @@ uint32_t MastAdmin::lastTimestamp(const uint8_t key[32]) const {
     if (!memcmp(peer.key, key, 32) && peer.timestamp > timestamp) timestamp = peer.timestamp;
   return timestamp;
 }
-bool MastAdmin::rememberTimestamp(const uint8_t key[32], uint32_t timestamp) {
-  if (!ready_ || !timestamp || timestamp <= lastTimestamp(key)) return false;
+bool MastAdmin::prepareTimestamp(TimestampWrite &update, const uint8_t key[32], uint32_t timestamp) {
+  if (!ready_ || savingTimestamp() || !timestamp || timestamp <= lastTimestamp(key)) return false;
   if (compiledTrusted(key)) {
-    OwnerReplay next, actual;
-    memcpy(next.peer.key, key, 32);
-    next.peer.timestamp = timestamp;
-    bool present;
-    if (!mastRecord("owner-replay", &next, sizeof(next), true, present) ||
-        !mastRecord("owner-replay", &actual, sizeof(actual), false, present) ||
-        !present || memcmp(&next, &actual, sizeof(next))) {
-      ready_ = false;
-      strcpy(outcome_, "Error: owner replay commit/readback unknown; restart before native administration");
-      Serial.println(outcome_); return false;
-    }
-    ownerReplay_ = next;
+    memcpy(update.owner.peer.key, key, 32);
+    update.owner.peer.timestamp = timestamp;
     return true;
   }
-  Replay next = replay_;
-  ExtraReplay extra = extraReplay_;
+  auto &next = update.replay;
+  auto &extra = update.extra;
+  next = replay_;
+  extra = extraReplay_;
   Replay::Peer *slot = nullptr;
   for (auto &peer : next.peers)
     if (!memcmp(peer.key, key, 32)) { slot = &peer; break; }
@@ -1144,16 +1137,52 @@ bool MastAdmin::rememberTimestamp(const uint8_t key[32], uint32_t timestamp) {
   slot->timestamp = timestamp;
   mesh::Utils::sha256(extra.digest, sizeof(extra.digest), reinterpret_cast<const uint8_t *>(&extra),
                       offsetof(ExtraReplay, digest));
-  if (!saveReplay(next, extra)) {
-    ready_ = false;
-    strcpy(outcome_, "Error: replay commit/readback unknown; restart before native administration");
-    Serial.println(outcome_); return false;
-  }
-  replay_ = next;
-  extraReplay_ = extra;
   return true;
 }
-bool MastAdmin::validExtraReplay(const ExtraReplay &replay) const {
+bool MastAdmin::TimestampWrite::write() {
+  if (!owner.peer.timestamp) return saveReplay(replay, extra);
+  OwnerReplay actual;
+  bool present;
+  return mastRecord("owner-replay", &owner, sizeof(owner), true, present) &&
+         mastRecord("owner-replay", &actual, sizeof(actual), false, present) &&
+         present && !memcmp(&owner, &actual, sizeof(owner));
+}
+void MastAdmin::applyTimestamp(const TimestampWrite &update, bool ok) {
+  if (!ok) {
+    ready_ = false;
+    strcpy(outcome_, update.owner.peer.timestamp ?
+        "Error: owner replay commit/readback unknown; restart before native administration" :
+        "Error: replay commit/readback unknown; restart before native administration");
+    Serial.println(outcome_);
+  } else if (update.owner.peer.timestamp) ownerReplay_ = update.owner;
+  else { replay_ = update.replay; extraReplay_ = update.extra; }
+}
+void MastAdmin::finishTimestamp(bool wait) {
+  timestampWriter_.finish(wait, [&](const TimestampWrite &update, bool ok) {
+    applyTimestamp(update, ok);
+  });
+}
+uint32_t MastAdmin::startTimestamp(const uint8_t key[32], uint32_t timestamp) {
+  TimestampWrite update{};
+  if (!prepareTimestamp(update, key, timestamp)) return 0;
+  auto *copy = allocateRoleStorage<TimestampWrite>("RF replay", update);
+  // If the task or its snapshot cannot be allocated, take the latency hit
+  // once. Never acknowledge a command without the same durable readback.
+  if (!timestampWriter_.start(copy)) applyTimestamp(update, update.write());
+  if (!++timestampTicket_) ++timestampTicket_;
+  timestampClaimed_ = true;
+  return timestampTicket_;
+}
+bool MastAdmin::pollTimestamp(uint32_t ticket, bool &accepted) {
+  accepted = false;
+  if (!ticket || ticket != timestampTicket_ || !timestampClaimed_) return true;
+  finishTimestamp(false);
+  if (timestampWriter_.busy()) return false;
+  timestampClaimed_ = false;
+  accepted = ready_;
+  return true;
+}
+bool MastAdmin::validExtraReplay(const ExtraReplay &replay) {
   uint8_t digest[32];
   mesh::Utils::sha256(digest, sizeof(digest), reinterpret_cast<const uint8_t *>(&replay),
                       offsetof(ExtraReplay, digest));
@@ -1278,6 +1307,9 @@ bool MastAdmin::reserve(Effect effect, Reply &reply) {
 MastAdmin *MastAdmin::service() { return activeAdmin; }
 void MastAdmin::stop() {
   if (activeAdmin == this) activeAdmin = nullptr;
+  finishTimestamp(true);
+  timestampTicket_ = 0;
+  timestampClaimed_ = false;
   source_.stop();
 }
 void MastAdmin::passwordCommand(const char *argument, Reply &reply, Transport transport) {
@@ -1550,11 +1582,190 @@ void MastAdmin::setupCommand(const char *command, Reply &reply) {
   strcpy(reply.text, "Saved public setup; identities, settings and files retained. Save mqtt and HTTPS settings before generic update");
 #endif
 }
+// Native REQ after timestamp and opcode: SHA-256 prefix, first cell,
+// byte count, one to three adjacent cells and zero cipher padding.
+bool MastAdmin::Window::part(const uint8_t *data, size_t size) {
+  constexpr size_t header = 10;
+  if (size < header) return false;
+  const size_t index = data[8], count = data[9];
+  if (!count || count > 3 * TransferCell || index >= TransferCells ||
+      count > (TransferCells - index) * TransferCell ||
+      size < header + count || size - header - count >= 16) return false;
+  for (size_t i = header + count; i < size; ++i)
+    if (data[i]) return false;
+  const uint32_t now = millis();
+  block.expire(now);
+  if (!block.bytes || memcmp(key, data, sizeof(key))) {
+    memset(lengths, 0, sizeof(lengths));
+    memcpy(key, data, sizeof(key));
+  }
+  if (!block.acquire(now)) return false;
+  memcpy(block.bytes.get() + index * TransferCell, data + header, count);
+  for (size_t off = 0; off < count; off += TransferCell)
+    lengths[index + off / TransferCell] = std::min(TransferCell, count - off);
+  return true;
+}
+
+// Decode an independent LZ4 block into one fixed buffer. Reject a bad
+// sequence before the destination sees any of its bytes.
+static bool expandBlock(const uint8_t *src, size_t size, uint8_t *out, size_t limit) {
+  size_t in = 0, used = 0;
+  const auto length = [&](size_t &n) {
+    if (n == 15) {
+      uint8_t extra;
+      do {
+        if (in == size) return false;
+        extra = src[in++];
+        n += extra;
+        if (n > limit) return false;
+      } while (extra == 255);
+    }
+    return true;
+  };
+  while (in < size) {
+    const uint8_t token = src[in++];
+    size_t literals = token >> 4;
+    if (!length(literals) || literals > size - in || literals > limit - used) return false;
+    memcpy(out + used, src + in, literals);
+    in += literals;
+    used += literals;
+    if (in == size) return used == limit && literals >= 5 && !(token & 15);
+    if (size - in < 2 || limit - used < 12) return false;
+    const size_t distance = src[in] | (unsigned(src[in + 1]) << 8);
+    in += 2;
+    size_t match = token & 15;
+    if (!distance || distance > used || !length(match) || match + 4 > limit - used - 5)
+      return false;
+    // A match may overlap the bytes just produced.
+    for (size_t i = 0; i < match + 4; ++i, ++used) out[used] = out[used - distance];
+  }
+  return false;
+}
+
+// The web mailbox supplies a complete block. On radio, only this request
+// crosses the durable replay barrier. Parts alone cannot execute commands.
+void MastAdmin::bulk(const char *text, Reply &reply, Window *window, const uint8_t *sender) {
+  reply = {};
+  char kind[9], id[17], digest[65];
+  unsigned base, size;
+  int end = 0;
+  uint8_t expected[32], actual[32];
+  if (!ready_ || (window && !management_->authenticatedNativeSender(sender)) ||
+      sscanf(text, "%8s %16[0-9a-f] %5u %4u %64[0-9a-f]%n",
+             kind, id, &base, &size, digest, &end) != 5 || strlen(id) != 16 ||
+      !hex(digest, expected, 32) || !size || size > TransferBytes || base > 65535 ||
+      (!window && text[end] != ' ')) {
+    strcpy(reply.text, "Error: invalid transfer block"); return;
+  }
+  const char *prefix = !strcmp(kind, "lua") ? "source" :
+                       !strcmp(kind, "wasm") ? "source wasm" :
+                       !strcmp(kind, "packet0") ? "packet 0" :
+                       !strcmp(kind, "packet1") ? "packet 1" :
+                       !strcmp(kind, "data") ? "data" :
+                       window && !strcmp(kind, "room") ? "cloudroom config" : nullptr;
+  if (!prefix) { strcpy(reply.text, "Error: unsupported block destination"); return; }
+  if (!strncmp(kind, "packet", 6) && size > TransferBytes - base % TransferCells * TransferCell) {
+    strcpy(reply.text, "Error: packet transfer crosses a block boundary"); return;
+  }
+  unsigned expanded = 0;
+  if (window && text[end]) {
+    int consumed = 0;
+    if ((strcmp(kind, "lua") && strcmp(kind, "wasm")) ||
+        text[end] != ' ' || sscanf(text + end, " lz4=%4u%n", &expanded, &consumed) != 1 ||
+        text[end + consumed] || expanded <= size || expanded > TransferBytes) {
+      strcpy(reply.text, "Error: invalid LZ4 source block"); return;
+    }
+  }
+  TransferBlock scratch;
+  const uint8_t *bytes;
+  if (window) {
+    window->block.expire(millis());
+    const bool match = window->block.bytes && !memcmp(window->key, expected, sizeof(window->key));
+    uint64_t missing = 0;
+    for (size_t i = 0; i * TransferCell < size; ++i)
+      if (!match || window->lengths[i] != std::min(TransferCell, size - i * TransferCell))
+        missing |= uint64_t(1) << i;
+    if (missing) {
+      snprintf(reply.text, sizeof(reply.text), "MISS %.16s %016" PRIx64, digest, missing);
+      return;
+    }
+    bytes = window->block.bytes.get();
+  } else {
+    if (!scratch.acquire(millis()) || !hex(text + end + 1, scratch.bytes.get(), size)) {
+      strcpy(reply.text, "Error: invalid web block bytes or buffer unavailable"); return;
+    }
+    bytes = scratch.bytes.get();
+  }
+  if (expanded) {
+    if (!scratch.acquire(millis())) {
+      strcpy(reply.text, "Error: source buffer unavailable"); return;
+    }
+    if (!expandBlock(bytes, size, scratch.bytes.get(), expanded)) {
+      window->block.clear();
+      snprintf(reply.text, sizeof(reply.text), "RESEND %.16s", digest);
+      return;
+    }
+    bytes = scratch.bytes.get();
+    size = expanded;
+  }
+  mesh::Utils::sha256(actual, 32, bytes, size);
+  if (memcmp(actual, expected, sizeof(actual))) {
+    if (window) window->block.clear();
+    snprintf(reply.text, sizeof(reply.text), "RESEND %.16s", digest);
+    return;
+  }
+  if (!strncmp(prefix, "source", 6)) {
+    char command[48];
+    snprintf(command, sizeof(command), "%schunk %s %u", !strcmp(kind, "wasm") ? "wasm " : "", id, base);
+    MastSource::Block block{bytes, size};
+    source_.execute(command, reply.text, sizeof(reply.text), &block);
+    reply.block = block.pending;
+    if (window) window->block.clear();
+    return;
+  }
+  // Feed only the allowlisted receiver. Its own length, duplicate, offset,
+  // authorization and publication checks also apply to bulk requests.
+  for (size_t off = 0; off < size; off += TransferCell) {
+    char cell[TextLimit + 1];
+    int n = snprintf(cell, sizeof(cell), "%s chunk %s %u ", prefix, id, unsigned(base + off / TransferCell));
+    const size_t count = std::min(TransferCell, size - off);
+    constexpr char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < count; ++i) {
+      cell[n++] = digits[bytes[off+i] >> 4];
+      cell[n++] = digits[bytes[off+i] & 15];
+    }
+    cell[n] = 0;
+    execute(cell, reply, 0, window ? Transport::NativeEncrypted : Transport::AuthenticatedWeb, sender);
+    clearSecret(cell, sizeof(cell));
+    if (!strncmp(reply.text, "Error:", 6)) return;
+  }
+  if (window) window->block.clear();
+}
+
+bool MastAdmin::pollBlock(Reply &reply) {
+  // The native transport has already prepended its correlation tag.
+  const size_t prefix = strlen(reply.text);
+#if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT
+  if (reply.packetBlock) {
+    if (!pollPacketBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
+  } else
+#endif
+  if (!source_.pollBlock(reply.block, reply.text + prefix, sizeof(reply.text) - prefix)) return false;
+  reply.block = 0;
+  return true;
+}
+
 void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob,
                         Transport transport, const uint8_t *nativeSender, size_t replyCapacity) {
   reply = {};
   if (!ready_) {
     strcpy(reply.text, "Error: mast replay storage invalid; administration disabled"); return;
+  }
+  if (input && !strcmp(input, "bulk api")) {
+    strcpy(reply.text, transport == Transport::NativeEncrypted ?
+           "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512" :
+           "Bulk v1 cells=64 bytes=3072 timeout=120");
+    return;
   }
   if (!input || strlen(input) > TextLimit) {
     strcpy(reply.text, "Error: CLI text exceeds 162 bytes"); return;
@@ -1606,7 +1817,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
       strcpy(reply.text, "Error: cloud room credential uploads require encrypted Management RF; config retain copies existing settings");
       return;
     }
-    cloudRoomCommand(command, reply.text, std::min(replyCapacity, sizeof(reply.text)));
+    cloudRoomCommand(command, reply.text, std::min(replyCapacity, sizeof(reply.text)),
+                     management_ ? management_->publicKey() : nullptr);
     return;
   }
   if (!strcmp(input, "packet") || !strncmp(input, "packet ", 7) || !strcmp(input, "help packet")) {
@@ -1617,7 +1829,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
     }
 #if defined(ARDUINO_ARCH_ESP32) && MESHCORE_ONCHIP_BOT
     packetProgramCommand(!strcmp(input, "help packet") ? "help" : input[6] ? input + 7 : "",
-                         reply.text, std::min(replyCapacity, sizeof(reply.text)));
+                         reply.text, std::min(replyCapacity, sizeof(reply.text)), reply.block);
+    reply.packetBlock = reply.block != 0;
 #else
     strcpy(reply.text, "Error: packet program controller unavailable on this target");
 #endif
@@ -1713,7 +1926,8 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
   } else if (!strncmp(command, "get ", 4) || !strncmp(command, "set ", 4)) {
     preferenceCommand(command, reply, transport, invokingBotJob);
   } else if (!strncmp(command, "source ", 7)) {
-    source_.execute(command + 7, reply.text, sizeof(reply.text));
+    const bool status = !strcmp(command + 7, "status") || !strcmp(command + 7, "wasm status");
+    source_.execute(command + 7, reply.text, status ? std::min(replyCapacity, sizeof(reply.text)) : sizeof(reply.text));
   } else if (!strncmp(command, "role ", 5)) {
     roleCommand(command + 5, reply, transport, nativeSender, invokingBotJob);
   } else if (!strcmp(command, "telemetry") || !strncmp(command, "telemetry ", 10)) {
@@ -1769,8 +1983,9 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
     commandBotService().admissionStatus(reply.text, sizeof(reply.text));
   } else if (!strcmp(command, "bot contacts flush")) {
     auto &bot = commandBotService();
+    const bool saved = bot.flushLearnedState();
     if (bot.learnedClockWait()) strcpy(reply.text, "Learned contacts wait for trusted UTC; not saved; dirty=1");
-    else strcpy(reply.text, bot.flushLearnedState() ?
+    else strcpy(reply.text, saved ?
                 "Saved learned contacts; dirty=0" :
                 "Error: learned contacts checkpoint failed; dirty=1; inspect bot contacts");
   } else if (!strcmp(command, "bot contacts")) {
@@ -2086,6 +2301,9 @@ void MastAdmin::execute(const char *input, Reply &reply, uint32_t invokingBotJob
                unsigned(slot), key, static_cast<unsigned long>(peer.timestamp), trusted(peer.key));
     }
   } else if (!strncmp(command, "auth forget ", 12)) {
+    if (savingTimestamp()) {
+      strcpy(reply.text, "Error: RF replay save in progress; retry auth forget"); return;
+    }
     uint8_t key[32];
     if (!hex(command + 12, key, 32) || compiledTrusted(key)) {
       strcpy(reply.text, "Error: specify a non-compiled principal full key"); return;
@@ -2345,6 +2563,9 @@ void MastAdmin::serviceScheduledRestart() {
   std::unique_lock<std::mutex> guard(scheduledRestart.lock);
   if (scheduledRestart.state != ScheduledRestart::Requested && !restartWaiting_) return;
   if (scheduledRestart.state == ScheduledRestart::Requested) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (!runtimeFlushReady()) return;
+#endif
     scheduledRestart.state = ScheduledRestart::Flushing;
     guard.unlock();
 #if defined(MESHCORE_MAST_WEB_TEST)
@@ -2382,6 +2603,11 @@ void MastAdmin::serviceScheduledRestart() {
 #endif
 }
 void MastAdmin::loop() {
+  // A cancelled bot job or disconnected radio must not hold the writer.
+  finishTimestamp(false);
+#if ONCHIP_CLOUD_ROOM_RUNTIME_CONFIG
+  cloudRoomUploadStaged(); // Reclaim an abandoned private settings upload.
+#endif
   source_.loop();
   serviceScheduledRestart();
   const uint32_t now = millis();
@@ -2459,6 +2685,12 @@ void MastAdmin::loop() {
     else snprintf(outcome_, sizeof(outcome_), "Error: filesystem check failed (%s)", esp_err_to_name(result));
 #endif
   } else if (effect_ == Effect::Reboot || effect_ == Effect::Save) {
+#ifdef ARDUINO_ARCH_ESP32
+    if (!runtimeFlushReady()) {
+      strcpy(outcome_, effect_ == Effect::Save ? "Saving contacts" : "Saving contacts before reboot");
+      return;
+    }
+#endif
     if (!flushRuntimeState()) {
       snprintf(outcome_, sizeof(outcome_), "Error: %s %s failed%s", runtimeFlushError(),
                effect_ == Effect::Reboot ? "flush" : "save",

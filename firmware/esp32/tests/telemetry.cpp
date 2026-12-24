@@ -29,6 +29,7 @@ struct Sink : TelemetrySink {
 static TelemetrySample sample() {
   TelemetrySample s;
   s.totals.uptime_ms = 123456;
+  s.peakUs = 89000; s.gapUs = 253001; s.gaps50 = 13; s.gaps250 = 2;
   s.totals.rx_packets = 17;
   s.totals.tx_succeeded = 11;
   s.totals.tx_rejected = 3;
@@ -56,6 +57,8 @@ static void encoding() {
   assert(size && size == strlen(body));
   assert(strstr(body, "name=Aspen\\ one\\,\\=\\\\ schema=1i\n"));
   assert(strstr(body, "uptime_seconds=123.456"));
+  assert(strstr(body, "loop_peak_seconds=0.089000,loop_gap_peak_seconds=0.253001,"
+                      "loop_gaps_50ms_total=13i,loop_gaps_250ms_total=2i"));
   assert(strstr(body, "rx_packets_total=17i"));
   assert(strstr(body, "tx_succeeded_total=11i"));
   assert(strstr(body, ",role=repeater ready=1i"));

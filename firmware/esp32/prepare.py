@@ -251,6 +251,7 @@ def generate(upstream, target):
                 text = replace_once(text, "  void begin();",
                                     """  void begin();
   bool onchipFlush();
+  bool onchipPrepareFlush(bool start);
   bool onchipSavePrefs();
   bool onchipAdvertise(bool zeroHop);
   int searchChannelsByHash(const uint8_t*, mesh::GroupChannel[], int) override;
@@ -324,6 +325,17 @@ def generate(upstream, target):
                         '                     radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");',
                         '  // Physical RX gain is owned and reported by the shared modem.')
                 if role != "companion":
+                    # A stream of logins must not postpone an ACL change indefinitely.
+                    text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",
+                                        "if (!dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);")
+                    if role == "room":
+                        # Only admins are persisted. An admin demotion must still be saved.
+                        text = replace_once(text, "      client->permissions &= ~0x03;",
+                                            "      const bool was_admin = client->isAdmin();\n"
+                                            "      client->permissions &= ~0x03;")
+                        text = replace_once(text, "      if (!dirty_contacts_expiry) dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);\n    }",
+                                            "      if ((was_admin || client->isAdmin()) && !dirty_contacts_expiry)\n"
+                                            "        dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);\n    }")
                     for timer in ("next_flood_advert", "next_local_advert"):
                         text = replace_once(
                             text, f"if ({timer} && millisHasNowPassed({timer}))",
@@ -387,7 +399,11 @@ def generate(upstream, target):
                         text = replace_once(text, hook, public_time + hook)
                     text += f"""
 bool {cls}::onchipFlush() {{
-  if (!_cli.savePrefs(_fs)) return false;
+  if (!onchip::companion_persistence::prefsCurrent(*_fs, _prefs) && !_cli.savePrefs(_fs)) return false;
+  if (!acl.getNumClients() && !dirty_contacts_expiry) {{
+    auto saved = _fs->open("/s_contacts", "r");
+    if (saved && !saved.size()) return true;
+  }}
   acl.save(_fs{", saveFilter" if role == "room" else ""});
   return true;
 }}
@@ -450,11 +466,39 @@ bool {cls}::onchipAdvertise(bool zeroHop) {{
                         "savePrefs();", 'if (!savePrefsChecked()) { strcpy(reply, "Error: companion preferences save failed"); return true; }')
                     text = text[:start] + commands + text[end:]
                     text += """
+bool OnchipCompanion::onchipPrepareFlush(bool start) {
+  if (start) checkpoint.poll(*this, pending_adverts, dirty_contacts_expiry, save_filter, true);
+  else checkpoint.finish(pending_adverts, dirty_contacts_expiry, false);
+  return !checkpoint.busy();
+}
 bool OnchipCompanion::onchipFlush() {
-  if (!savePrefsChecked()) return onchip::companionFlushFailed("companion preferences");
-  if (!pending_adverts.flush(*_store)) return onchip::companionFlushFailed("companion advert blob");
-  if (!_store->saveContacts(this, save_filter)) return onchip::companionFlushFailed("companion contact metadata");
-  if (!_store->saveChannels(this)) return onchip::companionFlushFailed("companion channels");
+  checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);
+  auto &fs = *_store->getPrimaryFS();
+  _prefs.node_lat = sensors.node_lat;
+  _prefs.node_lon = sensors.node_lon;
+  if (!onchip::companion_persistence::prefsCurrent(fs, _prefs, true) && !savePrefsChecked())
+    return onchip::companionFlushFailed("companion preferences");
+  if (dirty_contacts_expiry || !pending_adverts.empty() ||
+      !onchip::companion_persistence::contactsCurrent(fs, MAX_CONTACTS)) {
+    if (!pending_adverts.flush(*_store)) return onchip::companionFlushFailed("companion advert blob");
+    if (!_store->saveContacts(this, save_filter)) return onchip::companionFlushFailed("companion contact metadata");
+  }
+  // Channels are written through on edit. Also repair absent or stale files.
+  const auto current = [&](const char *path) {
+    auto file = fs.open(path, "r");
+    if (!file) return false;
+    ChannelDetails ch;
+    unsigned i = 0;
+    while (getChannelForSave(i, ch)) {
+      uint8_t row[68];
+      if (file.read(row, sizeof(row)) != sizeof(row) ||
+          memcmp(row + 4, ch.name, 32) || memcmp(row + 36, ch.channel.secret, 32)) return false;
+      ++i;
+    }
+    return file.size() == i * 68;
+  };
+  if ((!current("/channels2") || !current("/channels2-prev")) && !_store->saveChannels(this))
+    return onchip::companionFlushFailed("companion channels");
   dirty_contacts_expiry = 0;
   return true;
 }
@@ -493,7 +537,8 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = text.replace("radio_driver", f"onchip::{role}Radio()")
                 text = text.replace("rtc_clock", f"onchip::{role}Clock()")
             if role == "companion" and path.name == "MyMesh.h":
-                text = '#include "CompanionPersistence.h"\n' + text
+                text = replace_once(text, '#include "DataStore.h"',
+                                    '#include "DataStore.h"\n#include "CompanionCheckpoint.h"')
                 text = replace_once(text, "    return _store->getBlobByKey(key, key_len, dest_buf);",
                                     "    return pending_adverts.get(*_store, key, key_len, dest_buf);")
                 text = replace_once(text, "    return _store->putBlobByKey(key, key_len, src_buf, len);",
@@ -502,19 +547,36 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 text = replace_once(text, "  unsigned long dirty_contacts_expiry;",
                                     "  unsigned long dirty_contacts_expiry;\n"
                                     "  onchip::CompanionAdvertCache<MAX_CONTACTS> pending_adverts;\n"
-                                    "  void onchipDirtyContacts() { if (!dirty_contacts_expiry) dirty_contacts_expiry = millis() + 300000; }")
+                                    "  onchip::CompanionCheckpoint<MAX_CONTACTS> checkpoint;\n"
+                                    """  onchip::ContactRefresh local_adverts;
+  bool local_refresh = false;
+  void onAdvertRecv(mesh::Packet* packet, const mesh::Identity& id, uint32_t timestamp,
+                    const uint8_t* data, size_t len) override {
+    const auto *known = lookupContactByPubKey(id.pub_key, PUB_KEY_SIZE);
+    if (!known || timestamp > known->last_advert_timestamp)
+      local_refresh = local_adverts.observe(*packet, known && known->type != ADV_TYPE_NONE);
+    BaseChatMesh::onAdvertRecv(packet, id, timestamp, data, len);
+    local_refresh = false;
+  }
+  void onchipDirtyContacts() {
+    onchip::ContactRefresh::schedule(dirty_contacts_expiry, millis(), local_refresh);
+  }""")
                 text = replace_once(text, "  void saveContacts();", "  bool saveContacts();")
             if role == "companion" and path.name == "MyMesh.cpp":
                 text = text.replace("dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);",
                                     "onchipDirtyContacts();")
                 text = text.replace("_store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);",
-                                    "pending_adverts.forget(pub_key); _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);")
+                                    "checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);\n"
+                                    "    pending_adverts.forget(pub_key); _store->deleteBlobByKey(pub_key, PUB_KEY_SIZE);")
                 text = replace_once(text, "void OnchipCompanion::saveContacts() {\n  _store->saveContacts(this, save_filter);\n}",
                                     "bool OnchipCompanion::saveContacts() {\n"
+                                    "  checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);\n"
                                     "  if (!pending_adverts.flush(*_store) || !_store->saveContacts(this, save_filter)) return false;\n"
                                     "  dirty_contacts_expiry = 0; return true;\n}")
-                text = replace_once(text, "    saveContacts();\n    dirty_contacts_expiry = 0;",
-                                    "    if (!saveContacts()) dirty_contacts_expiry = millis() + 300000;")
+                text = replace_once(text, """  if (dirty_contacts_expiry && millisHasNowPassed(dirty_contacts_expiry)) {
+    saveContacts();
+    dirty_contacts_expiry = 0;
+  }""", "  checkpoint.poll(*this, pending_adverts, dirty_contacts_expiry, save_filter);")
             if role == "companion" and path.name == "DataStore.cpp":
                 text = body(text, "bool DataStore::formatFileSystem()", "  return false;")
                 text = body(text, "bool DataStore::savePrefs(",
@@ -539,16 +601,11 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 save = replace_once(save, "    file.close();\n  }\n}",
                                     "    file.flush();\n    file.close();\n    return true;\n  }\n  return false;\n}")
                 save = replace_once(save, '"/contacts3"', '"/contacts3-writing"')
-                save = replace_once(save, "    uint32_t idx = 0;", "    SHA256 checkpointHash;\n"
-                                    "    auto checkpointWrite = [&](const uint8_t *bytes, size_t size) {\n"
-                                    "      const size_t count = file.write(bytes, size); checkpointHash.update(bytes, count); return count;\n    };\n"
-                                    "    uint32_t idx = 0;")
-                save = save.replace("file.write(", "checkpointWrite(")
-                # The helper itself must call the file, not recurse.
-                save = replace_once(save, "const size_t count = checkpointWrite(bytes, size);",
-                                    "const size_t count = file.write(bytes, size);")
-                save = replace_once(save, "    file.flush();", "    uint8_t digest[32]; checkpointHash.finalize(digest, 32);\n"
-                                    "    if (file.write(digest, 32) != 32) { file.close(); return false; }\n    file.flush();")
+                save = replace_once(save, "    uint32_t idx = 0;",
+                                    "    onchip::companion_persistence::CheckedStream checked(file);\n    uint32_t idx = 0;")
+                save = save.replace("file.write(", "checked.write(")
+                save = replace_once(save, "    file.flush();",
+                                    "    if (!checked.finishContacts()) { file.close(); return false; }")
                 save = replace_once(save, "    return true;",
                                     '    return onchip::companion_persistence::publish(*_getContactsChannelsFS(), "/contacts3-writing", "/contacts3",\n'
                                     '        [&](const char *name) { return onchip::companion_persistence::contactsStatus(*_getContactsChannelsFS(), name, MAX_CONTACTS); });')
@@ -577,7 +634,7 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 save = replace_once(save, "      if (!success) break; // write failed",
                                     "      if (!success) { file.close(); return false; }")
                 save = replace_once(save, "    file.close();\n  }\n}",
-                                    "    file.flush();\n    file.close();\n"
+                                    "    checked.flush();\n    file.close();\n"
                                     "    uint8_t digest[32]; checked.hash.finalize(digest, sizeof(digest));\n"
                                     '    return !checked.failed && onchip::companion_persistence::matches(*_getContactsChannelsFS(), "/channels2-writing", checked.written, digest) &&\n'
                                     '        onchip::companion_persistence::publish(*_getContactsChannelsFS(), "/channels2-writing", "/channels2",\n'
@@ -606,6 +663,7 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
 #include "Runtime.h"
 #include "RoleProfile.h"
 #include "ScopedFS.h"
+#include "CompanionPersistence.h"
 #include "CommandPolicy.h"
 #include "CompanionSessions.h"
 #include "RoleBoard.h"
@@ -650,6 +708,7 @@ struct {role.title()}Storage {{
 }};
 static {role.title()}Storage* storage;
 static Onchip{role.title()}* meshInstance;
+{"bool companionPrepareFlush(bool start) { return meshInstance && meshInstance->onchipPrepareFlush(start); }" if role == "companion" else ""}
 mesh::PacketManager& {role}Packets() {{ assert(storage); return storage->packets; }}
 static void report() {{
   if (!meshInstance) return;

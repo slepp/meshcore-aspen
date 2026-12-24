@@ -1,6 +1,109 @@
 // SPDX-License-Identifier: Apache-2.0
+#include "AdvertChecks.h"
 #include "CompanionPersistence.h"
 #include "ScopedFS.h"
+#ifdef ONCHIP_CONTACT_RECOVERY_TEST
+namespace onchip {
+static unsigned deferredChecks = 0;
+static bool checksBusy = false;
+AdvertChecks::Result checkAdvert(const uint8_t *message, size_t size, const uint8_t *signature) {
+  if (checksBusy) return AdvertChecks::Busy;
+  static AdvertChecks checks;
+  const auto state = checks.request(message, size, signature, millis());
+  if (state != AdvertChecks::Submitted) return state;
+  // Complete the job now, but require a second dispatch to consume the result.
+  ++deferredChecks;
+  assert(checks.verifyNext());
+  return AdvertChecks::Pending;
+}
+}
+#endif
+
+static void shared_advert_checks(Peer &peer) {
+  using Checks = onchip::AdvertChecks;
+  const auto raw = peer.advert();
+  mesh::Packet packet{};
+  assert(packet.readFrom(raw.data(), raw.size()));
+  assert(packet.payload_len > 100);
+  uint8_t message[36 + MAX_ADVERT_DATA_SIZE];
+  memcpy(message, packet.payload, 36);
+  memcpy(message + 36, packet.payload + 100, packet.payload_len - 100);
+  auto *signature = packet.payload + 36;
+  const size_t size = packet.payload_len - 64;
+  Checks checks;
+  const uint32_t start = UINT32_MAX - 100;
+  const auto request = [&](uint32_t elapsed) {
+    return checks.request(message, size, signature, start + elapsed);
+  };
+  assert(request(0) == Checks::Submitted);
+  assert(request(10) == Checks::Pending);
+  assert(checks.verifyNext() && !checks.verifyNext());
+  assert(request(110) == Checks::Valid);
+  for (auto *byte : {message, message + 32, message + 36, signature}) {
+    *byte ^= 1;
+    assert(request(120) == Checks::Submitted);
+    assert(checks.verifyNext() && request(130) == Checks::Invalid);
+    *byte ^= 1;
+    assert(request(140) == Checks::Valid);
+  }
+  // An expired wait releases the packet without reusing an in-flight entry.
+  Checks burst;
+  for (unsigned i = 0; i < 8; ++i) {
+    message[32] = i;
+    assert(burst.request(message, size, signature, start) == Checks::Submitted);
+  }
+  assert(burst.request(message, size, signature, start + 1500) == Checks::Busy);
+  message[32] = 8;
+  assert(burst.request(message, size, signature, start + 1500) == Checks::Busy);
+  assert(burst.verifyNext());
+  assert(burst.request(message, size, signature, start + 1501) == Checks::Submitted);
+}
+
+static void coalesce_local_adverts(Peer &peer) {
+  using Refresh = onchip::ContactRefresh;
+  Refresh refresh;
+  const auto wire = peer.advert();
+  mesh::Packet packet{};
+  assert(packet.readFrom(wire.data(), wire.size()));
+  packet._localReflection = true;
+  assert(!refresh.observe(packet, false));
+  ++packet.payload[32]; // timestamp and signature differ between adverts
+  ++packet.payload[36];
+  assert(refresh.observe(packet, true));
+  ++packet.payload[100];
+  assert(!refresh.observe(packet, true));
+  packet._localReflection = false;
+  assert(!refresh.observe(packet, true));
+  packet._localReflection = true;
+  assert(!refresh.observe(packet, true));
+  assert(!refresh.observe(packet, false)); // contact slot recycled
+  unsigned long deadline = 0;
+  const uint32_t start = UINT32_MAX - 100;
+  Refresh::schedule(deadline, start, true);
+  Refresh::schedule(deadline, start + 200, true);
+  assert(deadline == uint32_t(start + Refresh::RefreshMs));
+  Refresh::schedule(deadline, start + 300, false);
+  Refresh::schedule(deadline, start + 400, true);
+  assert(deadline == uint32_t(start + 300 + Refresh::NormalMs));
+}
+
+static void acknowledge_contact_snapshot() {
+  struct Missing {
+    int getBlobByKey(const uint8_t *, int, uint8_t *) { return 0; }
+  } store;
+  onchip::CompanionAdvertCache<3> live;
+  uint8_t first[32]{1}, second[32]{2}, third[32]{3}, fourth[32]{4}, out[255];
+  for (auto *key : {first, second, third}) assert(live.put(key, 32, first, 32));
+  const auto saved = live;
+  assert(live.put(first, 32, second, 32));
+  live.forget(second);
+  assert(live.put(fourth, 32, first, 32));
+  live.acknowledge(saved);
+  assert(live.get(store, first, 32, out) == 32 && !memcmp(out, second, 32));
+  assert(live.get(store, fourth, 32, out) == 32 && !memcmp(out, first, 32));
+  assert(!live.get(store, second, 32, out) && !live.get(store, third, 32, out));
+}
+
 static void companion_checkpoint() {
   const auto oldMaxPathLength = filesystem_test::maxPathLength;
   filesystem_test::maxPathLength = 31; // ESP32 SPIFFS CONFIG_SPIFFS_OBJ_NAME_LEN=32 includes NUL.
@@ -42,6 +145,9 @@ static void companion_checkpoint() {
   assert(saveRoleProfile({7}) && saveBotEnabled(true) && saveAutomaticAdverts(false));
   beginClocks(RoleProfile(7));
   Peer caller; caller.rtc.setCurrentTime(1791700000);
+  shared_advert_checks(caller);
+  coalesce_local_adverts(caller);
+  acknowledge_contact_snapshot();
   Bytes lastAdvert;
   std::map<std::string, std::vector<uint8_t>> committed;
   {
@@ -81,7 +187,10 @@ static void companion_checkpoint() {
         else assert(size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
       }
       assert(response.size() >= 4 && response[0] == '>');
-      return Bytes(response.begin() + 3, response.end());
+      // A contact notification can follow the reply in the same TCP read.
+      const size_t end = 3 + response[1] + (unsigned(response[2]) << 8);
+      assert(end <= response.size());
+      return Bytes(response.begin() + 3, response.begin() + end);
     };
     filesystem_test::writeLimit = 0;
     assert(appCommand({8, 'A', 'p', 'p'}) == Bytes({1, 5})); // CMD_SET_ADVERT_NAME; file I/O error.
@@ -94,6 +203,25 @@ static void companion_checkpoint() {
     filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
     assert(appCommand({8, 'A', 'p', 'p'}) == Bytes({0}));
     assert(f.action("role name companion") == "Name: App");
+#ifdef ONCHIP_CONTACT_RECOVERY_TEST
+    // The accepted import must survive verification backpressure. Reject
+    // the next request until the first packet is available for export.
+    const auto imported = caller.advert();
+    Bytes request{18};
+    request.insert(request.end(), imported.begin(), imported.end());
+    const unsigned checks = onchip::deferredChecks;
+    onchip::checksBusy = true;
+    assert(appCommand(request) == Bytes({0}));
+    assert(appCommand(request).front() == 1);
+    assert(onchip::deferredChecks == checks);
+    onchip::checksBusy = false;
+    f.step(10);
+    assert(onchip::deferredChecks == checks + 1);
+    unsigned index = 0;
+    uint8_t keyBytes[32]{}, advertBytes[255]{}, advertSize = 0;
+    assert(companionContactAdvert(caller.self_id.pub_key, index, keyBytes, advertBytes, advertSize));
+    assert(Bytes(advertBytes, advertBytes + advertSize) == imported);
+#endif
     close(fd);
     const auto before = filesystem_test::files;
     lastAdvert = caller.advert();
@@ -160,12 +288,31 @@ static void companion_checkpoint() {
     const std::string local = std::string("/bl/") + prefix;
     const auto recovered = onchip::companion_persistence::blobGet(companionFiles, local.c_str(), fallback);
     assert(Bytes(fallback, fallback + recovered) == oldBlob);
+    static unsigned contactWrites = 0;
+    contactWrites = 0;
+    filesystem_test::step = [](const char *phase) {
+      if (!strcmp(phase, "file.before-write") && filesystem_test::files.count("/companion/contacts3-writing"))
+        ++contactWrites;
+    };
     assert(companionFlush()); // Explicit force updates an existing 30-character blob path.
+    filesystem_test::step = nullptr;
     assert(filesystem_test::files.at(primary) == lastAdvert);
     const auto metadata = filesystem_test::files.at("/companion/contacts3");
+    assert(contactWrites && contactWrites <= (metadata.size() + 511) / 512);
+    // A clean checkpoint must not rewrite the same files. Dirty the
+    // contact again before testing the metadata failure path.
+    static unsigned opened = 0;
+    opened = 0;
+    filesystem_test::step = [](const char *phase) {
+      if (!strcmp(phase, "file.before-open-write")) ++opened;
+    };
+    assert(companionFlush() && opened == 0);
+    filesystem_test::step = nullptr;
+    caller.rtc.setCurrentTime(1791700500); lastAdvert = caller.advert();
+    f.mux.received(lastAdvert.data(), lastAdvert.size(), -90, 5); f.step();
     filesystem_test::step = [](const char *phase) {
       if (!strcmp(phase, "file.before-write") && filesystem_test::files.count("/companion/contacts3-writing")) {
-        filesystem_test::writeLimit = 0; errno = EIO;
+        filesystem_test::writeLimit = 17; errno = EIO;
       }
     };
     assert(!flushRuntimeState());

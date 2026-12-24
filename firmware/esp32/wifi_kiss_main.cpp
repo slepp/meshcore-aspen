@@ -591,7 +591,9 @@ void loop() {
   sensors.loop();
   rtc_clock.tick();
 #ifdef MESHCORE_ONCHIP
+  onchip::measureStep(onchip::DispatchStep::Input, loopStarted);
   onchip::loop();
+  const uint32_t radioStarted = micros();
 #endif
   modem->loop();
   kiss_stream.afterModemLoop();
@@ -628,6 +630,9 @@ void loop() {
     next_noise_floor_calib_ms = millis();
   }
   radio_driver.loop();
+#ifdef MESHCORE_ONCHIP
+  const uint32_t maintenanceStarted = onchip::measureStep(onchip::DispatchStep::Radio, radioStarted);
+#endif
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
   bool nativeRolesReady = roles_ready;
   for (unsigned role = 0; role < 3; ++role) {
@@ -656,7 +661,7 @@ void loop() {
   // Yield to the WiFi/lwIP tasks. Without this the busy loop starves the
   // network stack and the node stops answering ARP within ~30 s.
 #ifdef MESHCORE_ONCHIP
-  onchip::diagnosticLoopSample(loopStarted, micros());
+  onchip::diagnosticLoopSample(loopStarted, onchip::measureStep(onchip::DispatchStep::Maintenance, maintenanceStarted));
 #endif
   delay(1);
 }

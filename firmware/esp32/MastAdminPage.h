@@ -263,7 +263,7 @@ function validateCommand(text) {
   if(words[0]==='role' && words[1]==='channel' && words.length>4 && !(words.length===5 && words[4]==='off'))
     throw Error('Channel keys are unavailable over HTTP. Use the owner CLI over encrypted Management RF.');
 }
-async function cmd(text, raw=false) {
+async function cmd(text, raw=false, block=null) {
   validateCommand(text);
   const previous=inFlight;
   inFlight={command:text,runtime:/^source wasm /.test(text)?'wasm':'lua',
@@ -271,7 +271,7 @@ async function cmd(text, raw=false) {
   inFlight.mutation=!nativeRead(text);
   if(inFlight.mutation) lastMutation={...inFlight};
   try {
-    const value=await post('/admin/command',text);
+    const value=await post('/admin/command',block||text);
     if(!raw && /^Error:/.test(value)) {
       if(/unknown|uncertain|partial changes possible/i.test(value)) throw unknown(value);
       throw Error(value);
@@ -374,6 +374,29 @@ function sourceBytes() {
   return bytes;
 }
 function draftInfo() { const b=new TextEncoder().encode($('source').value); $('draft-info').textContent=b.length+' / '+sourceLimit+' bytes. Download unsaved edits before closing this tab.'; }
+async function sendBytes(kind,id,bytes,start=0) {
+  const bulk=await cmd('bulk api',true)==='Bulk v1 cells=64 bytes=3072 timeout=120';
+  const prefix=kind==='data'?'data':kind==='wasm'?'source wasm':'source';
+  const count=Math.ceil(bytes.length/48);
+  for(let n=start;n<count;) {
+    const next=Math.min(count,n+(bulk?64:1)), part=bytes.slice(n*48,next*48);
+    const label=prefix+' chunk '+id+' '+n+' ';
+    const expected=kind==='data'?'RECEIVED '+Math.min(next*48,bytes.length):'ACK '+id+' next='+next;
+    let response;
+    if(bulk) {
+      const digest=sha256(part);
+      const block='bulk '+kind+' '+id+' '+n+' '+part.length+' '+digest+' '+hex(part);
+      for(let attempt=0;attempt<3;attempt++) {
+        response=await cmd(label+digest,false,block);
+        if(response!=='RESEND '+digest.slice(0,16)) break;
+      }
+    } else response=await cmd(label+hex(part));
+    if(response!==expected && (bulk || next===count || response!==expected+' buffered'))
+      throw unknown('Upload acknowledgement mismatch.');
+    if(kind!=='data') $('upload-info').textContent='Uploaded '+Math.min(next*48,bytes.length)+' / '+bytes.length+' bytes';
+    n=next;
+  }
+}
 async function uploadSource() {
   if(!supported.source) throw Error('Refresh capabilities before uploading source.');
   const bytes=sourceBytes(), hash=sha256(bytes), id=hash.slice(0,16), count=Math.ceil(bytes.length/48);
@@ -383,11 +406,7 @@ async function uploadSource() {
   const admission=await sourceCmd(`source begin ${id} ${bytes.length} ${hash}`);
   const match=new RegExp('^ACK '+id+' next=(\\d+)$').exec(admission);
   if(!match || +match[1]>count) throw Error('Upload admission/resume index invalid; inspect source status.');
-  for(let n=+match[1];n<count;n++) {
-    if(await sourceCmd(`source chunk ${id} ${n} ${hex(bytes.slice(n*48,(n+1)*48))}`)!==`ACK ${id} next=${n+1}`)
-      throw unknown('Source chunk acknowledgement mismatch.');
-    $('upload-info').textContent='Uploading: '+(n+1)+' / '+count+' chunks';
-  }
+  await sendBytes(programRuntime(),id,bytes,+match[1]);
   uploaded={id,hash,size:bytes.length,runtime:programRuntime()};
   $('upload-info').textContent='Uploaded '+bytes.length+' bytes. Ready to install.\nSHA256 '+hash+'\nLater edits need another upload.';
   return 'Draft uploaded. Select Install uploaded draft to activate it.';
@@ -401,8 +420,11 @@ async function sourceOutcome(expected, previous) {
   for(let n=0;n<30;n++) {
     await wait(500);
     const status=await sourceCmd('source status'); $('program-status').textContent=status;
+    const state=/\bstate=(pending|failed|active|saved);/.exec(status)?.[1];
+    if(state==='pending' || (!state && /live retry pending/.test(status))) continue;
+    if(state==='failed' || (!state && /Error:/.test(status))) throw Error(status);
     const current=manifest(await sourceCmd('source hash'));
-    const terminal=/source durably saved and active|source saved; bot disabled; loads on next enabled boot/.test(status);
+    const terminal=state==='active'||state==='saved'||/source durably saved and active|source saved; bot disabled; loads on next enabled boot/.test(status);
     if(terminal && current.text!==previous && (!expected || current.hash===expected)) return status+'\n'+current.text;
   }
   throw unknown('Source activation remains pending or was superseded; inspect source status and hash.');
@@ -414,7 +436,7 @@ async function installSource() {
   if(!confirmed('Install the uploaded '+u.runtime+' program ('+u.size+' bytes)? It replaces custom commands and cancels running work. Edits made after upload are not included.\nSHA256 '+u.hash)) return 'Cancelled; no install sent.';
   const before=manifest(await sourceCmd('source hash'));
   const status=await sourceCmd('source status');
-  const m=/\bupload=([0-9a-f]{16}) next=(\d+)\/(\d+);/.exec(status);
+  const m=/\bupload=([0-9a-f]{16}) next=(\d+)\/(\d+)(?: state=\w+)?;/.exec(status);
   if(!m || m[1]!==u.id || +m[2]!==+m[3] || +m[3]!==Math.ceil(u.size/48)) throw Error('Uploaded snapshot changed/incomplete; inspect status and explicitly upload/resume.');
   if(await sourceCmd(`source begin ${u.id} ${u.size} ${u.hash}`)!==`ACK ${u.id} next=${Math.ceil(u.size/48)}`)
     throw Error('Uploaded hash/size manifest changed; no source commit sent. Inspect status and explicitly upload/resume.');
@@ -520,10 +542,7 @@ async function stageData() {
   if(await botKey()!==b.bot) throw Error('Backup belongs to a different bot identity; no data uploaded.');
   staged=null;
   if(await cmd(`data begin ${id} ${b.hash}`)!==`UPLOADING ${id} bytes=2422`) throw unknown('Backup upload admission mismatch.');
-  for(let n=0;n<Math.ceil(b.bytes.length/48);n++) {
-    if(await cmd(`data chunk ${id} ${n} ${hex(b.bytes.slice(n*48,(n+1)*48))}`)!==`RECEIVED ${Math.min((n+1)*48,b.bytes.length)}`)
-      throw unknown('Backup chunk acknowledgement mismatch.');
-  }
+  await sendBytes('data',id,b.bytes);
   if(await cmd('data stage '+id)!=='PENDING '+id) throw unknown('Backup staging admission mismatch.');
   const result=await dataOutcome('STAGED',id); staged={...b,id};
   return result+'\nBackup validated. Select Restore backup to apply it.';
@@ -543,7 +562,7 @@ const readonlyStats=/^(?:get stats|stats(?: (?:help|radio|signal|tx|airtime|admi
 const readonlyMonitor=/^(?:bot repeaters(?: (?:status(?: [a-z][a-z0-9_-]{0,15})?|(?:config|route|timing) [a-z][a-z0-9_-]{0,15}|storage|help))?|cloudroom (?:status|error|list(?: [12])?))$/;
 function nativeRead(text) {
   const normalized=text.trim().replace(/ +/g,' ').replace(/^source wasm /,'source ');
-  return readonly.test(normalized) || readonlyStats.test(normalized) || readonlyMonitor.test(normalized) || /^backup (?:help|status|read [0-9a-f]{16} \d+)$/.test(normalized);
+  return text==='bulk api' || readonly.test(normalized) || readonlyStats.test(normalized) || readonlyMonitor.test(normalized) || /^backup (?:help|status|read [0-9a-f]{16} \d+)$/.test(normalized);
 }
 async function nativeWrite(text,warning) {
   validateCommand(text);
@@ -745,15 +764,21 @@ bind('inspect','Checking pending changes',async()=>{
     const item=unresolved[n], prefix=item.runtime==='wasm'?'source wasm ':'source ';
     let resolved=false;
     if(new RegExp('^'+prefix+'commit [0-9a-f]{16}$').test(item.command) && item.snapshot) {
+      if(/ state=failed;/.test(seen[prefix+'status']||'')) {
+        unresolved.splice(n,1); uncertain=unresolved.length>0;
+        throw Error(seen[prefix+'status']);
+      }
       const current=manifest(seen[prefix+'hash']||'');
-      const status=/^gen=(\d+) active=[0-3] prev=[0-3] size=(\d+) upload=(?:none|[0-9a-f]{16}) next=\d+\/\d+; source (?:durably saved and active|saved; bot disabled; loads on next enabled boot)$/.exec(seen[prefix+'status']||'');
+      const status=/^gen=(\d+) active=[0-3] prev=[0-3] size=(\d+) upload=(?:none|[0-9a-f]{16}) next=\d+\/\d+(?: state=(?:active|saved))?; source (?:durably saved and active|saved; bot disabled; loads on next enabled boot)$/.exec(seen[prefix+'status']||'');
       resolved=!!status && current.hash===item.snapshot.hash && current.generation===status[1] && +status[2]===item.snapshot.size;
     } else if(item.snapshot && item.command.startsWith(prefix)) {
-      const status=/^gen=\d+ active=[0-3] prev=[0-3] size=\d+ upload=([0-9a-f]{16}) next=(\d+)\/(\d+); .+$/.exec(seen[prefix+'status']||'');
+      const status=/^gen=\d+ active=[0-3] prev=[0-3] size=\d+ upload=([0-9a-f]{16}) next=(\d+)\/(\d+)(?: state=\w+)?; .+$/.exec(seen[prefix+'status']||'');
       const chunk=new RegExp('^'+prefix+'chunk ([0-9a-f]{16}) (\\d+) [0-9a-f]+$').exec(item.command);
       const begin=new RegExp('^'+prefix+'begin '+item.snapshot.id+' '+item.snapshot.size+' '+item.snapshot.hash+'$').test(item.command);
       resolved=!!status && status[1]===item.snapshot.id && +status[3]===Math.ceil(item.snapshot.size/48) &&
-        (begin || (chunk && chunk[1]===status[1] && (+status[2]===+chunk[2] || +status[2]===+chunk[2]+1)));
+        (begin || (chunk && chunk[1]===status[1] && (+status[2]===+chunk[2] || +status[2]===+chunk[2]+1 || +status[2]===Math.min(+status[3],+chunk[2]+64))));
+    } else if(/^data chunk /.test(item.command)) {
+      resolved=/^UPLOADING /.test(seen['data status']||'');
     } else if(/^data restore [0-9a-f]{16}(?: no-rearm)?$/.test(item.command) && item.restore) {
       resolved=seen['data status']==='COMMITTED '+item.restore.id;
     }

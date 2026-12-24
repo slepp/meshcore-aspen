@@ -316,7 +316,11 @@ $('upload').onclick=()=>action(async()=>{
   uploaded=null;
   const ack=await command(`source begin ${id} ${bytes.length} ${hash}`),m=new RegExp('^ACK '+id+' next=(\\d+)$').exec(ack);
   if(!m||+m[1]>count)throw Error('Invalid upload admission; inspect source status.');
-  for(let n=+m[1];n<count;n++)if(await command(`source chunk ${id} ${n} ${hex(bytes.slice(n*48,(n+1)*48))}`)!==`ACK ${id} next=${n+1}`){uncertain=true;throw Error('Chunk acknowledgement mismatch; inspect before another write.');}
+  for(let n=+m[1];n<count;n++){
+    const ack=await command('source chunk '+id+' '+n+' '+hex(bytes.slice(n*48,(n+1)*48)));
+    const next='ACK '+id+' next='+(n+1);
+    if(ack!==next&&(n+1===count||ack!==next+' buffered'))throw Error('Upload paused. Resume the draft from the last saved block.');
+  }
   uploaded={id,hash,size:bytes.length};$('upload-info').textContent=`Uploaded ${bytes.length} bytes; SHA256 ${hash}. Editor changes are not included.`;
   return 'Snapshot uploaded; verify and install explicitly.';
 });
@@ -324,7 +328,10 @@ async function inspectSource(){
   const status=await command('source status'),hash=await command('source hash');
   const manifest=/^SHA256 ([0-9a-f]{64}) gen=(\d+)$/.exec(hash);
   if(!manifest)throw Error('Invalid source hash readback; writes remain blocked.');
-  const terminal=/^gen=(\d+) active=[0-3] prev=[0-3] size=(\d+) upload=(?:none|[0-9a-f]{16}) next=\d+\/\d+; source (?:durably saved and active|saved; bot disabled; loads on next enabled boot)$/.exec(status);
+  if(pending?.command.startsWith('source commit ') && / state=failed;/.test(status)){
+    uncertain=false;pending=null;throw Error(status);
+  }
+  const terminal=/^gen=(\d+) active=[0-3] prev=[0-3] size=(\d+) upload=(?:none|[0-9a-f]{16}) next=\d+\/\d+(?: state=(?:active|saved))?; source (?:durably saved and active|saved; bot disabled; loads on next enabled boot)$/.exec(status);
   if(pending?.command==='source commit '+pending.snapshot?.id&&manifest[1]===pending.snapshot.hash&&terminal&&manifest[2]===terminal[1]&&+terminal[2]===pending.snapshot.size){uncertain=false;pending=null;}
   return status+'\n'+hash+'\n'+(uncertain?'Waiting for activation confirmation. Changes are paused.':terminal?'Selected program saved.':'Program status read.');
 }

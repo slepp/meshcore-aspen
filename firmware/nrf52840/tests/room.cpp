@@ -5,6 +5,7 @@
 #include "room/PineRoomMesh.h"
 #include <SPIFFS.h>
 #include <target.h>
+#include <helpers/sensors/LocationProvider.h>
 #include <deque>
 #include <vector>
 #include <cassert>
@@ -18,6 +19,9 @@ void randomSeed(long) {}
 RoomTestBoard board;
 RoomTestDriver radio_driver;
 SensorManager sensors;
+void LocationProvider::sendSentence(const char *) {
+  assert(false && "The Room fixture has no GPS receiver");
+}
 static unsigned identities = 0;
 mesh::LocalIdentity radio_new_identity() {
   struct Seed : mesh::RNG {

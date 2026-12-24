@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "MastSource.h"
+#include "DeploymentFile.h"
 #include "BotSignal.h"
 #if (defined(MESHCORE_HOST_BOT_SOURCE) && MESHCORE_HOST_BOT_SOURCE) || defined(NRF52_PLATFORM)
 #include "CommandBot.h"
@@ -20,8 +21,6 @@ namespace onchip { CommandBot &commandBotService(); }
 
 namespace onchip {
 namespace {
-constexpr char UploadPath[] = "/command-bot/upload.lua";
-const char *const Slots[] = {"/command-bot/a.lua", "/command-bot/b.lua", "/command-bot/c.lua"};
 constexpr char PackagePrefix[] = "--@meshcore-bot/1;";
 constexpr const char *PackageFields[] = {
   "name=", "version=", "runtime=", "api=", "caps=", "schema=", "rollback="
@@ -33,37 +32,32 @@ public:
     if (active_ || length < 1 || length > BotSourceStageLimit) return false;
     committed_ = false;
     expected_ = written_ = 0;
-    cleanupOk_ = true;
     memset(digest_, 0, sizeof(digest_));
-    if (file_) file_.close();
-    if (SPIFFS.exists(path_) && !SPIFFS.remove(path_)) {
-      cleanupOk_ = false;
-      return false;
-    }
-    file_ = SPIFFS.open(path_, "w");
-    if (!file_) return false;
+    if (!path_ || !block_.acquire(millis())) return false;
+    block_.used = 0;
     expected_ = length;
     written_ = 0;
     active_ = true;
     return true;
   }
   bool write(const uint8_t *bytes, size_t size) override {
-    if (!active_ || !file_ || !bytes || !size || size > expected_ - written_ ||
-        file_.write(bytes, size) != size) return false;
-    written_ += size;
+    if (!active_ || !bytes || !size || size > expected_ - written_) return false;
+    while (size) {
+      const size_t n = std::min(size, TransferBytes - block_.used);
+      memcpy(block_.bytes.get() + block_.used, bytes, n);
+      bytes += n; size -= n; written_ += n; block_.used += n;
+      if (block_.used == TransferBytes || written_ == expected_) {
+        if (!writeDeploymentBlock(path_, written_ - block_.used, block_.bytes.get(), block_.used) ||
+            !verifyDeploymentBlock(path_, written_ - block_.used, block_.bytes.get(), block_.used))
+          return false;
+        block_.used = 0;
+      }
+    }
     return true;
   }
   bool commit(uint32_t bytes, const uint8_t sha256[32]) override {
-    if (!active_ || !file_ || !sha256 || bytes != expected_ || written_ != expected_)
-      return false;
-    file_.flush();
-    file_.close();
-    auto readback = SPIFFS.open(path_, "r");
-    if (!readback || readback.size() != bytes) {
-      if (readback) readback.close();
-      return false;
-    }
-    readback.close();
+    if (!active_ || !sha256 || bytes != expected_ || written_ != expected_) return false;
+    block_.clear();
     memcpy(digest_, sha256, sizeof(digest_));
     active_ = false;
     committed_ = true;
@@ -71,29 +65,23 @@ public:
   }
   void abort(const char *reason) override {
     (void)reason;
-    if (file_) file_.close();
-    cleanupOk_ = !SPIFFS.exists(path_) || SPIFFS.remove(path_);
+    block_.clear();
     active_ = committed_ = false;
     expected_ = written_ = 0;
     memset(digest_, 0, sizeof(digest_));
   }
-  bool cleanupOk() const { return cleanupOk_; }
   bool committed(size_t bytes, const uint8_t sha256[32]) const {
     return committed_ && bytes == expected_ && sha256 &&
         !memcmp(sha256, digest_, sizeof(digest_));
   }
 private:
-  const char *path_ = UploadPath;
-  File file_;
+  const char *path_ = nullptr;
+  TransferBlock block_;
   size_t expected_ = 0, written_ = 0;
-  bool active_ = false, committed_ = false, cleanupOk_ = true;
+  bool active_ = false, committed_ = false;
   uint8_t digest_[32]{};
 };
 PackageSourceSink packageSourceSink;
-bool abortPackageSource(const char *reason) {
-  packageSourceSink.abort(reason);
-  return packageSourceSink.cleanupOk();
-}
 struct PackageFetchState {
   bool pending = false, cancelling = false;
   bool wasm = false;
@@ -274,18 +262,15 @@ bool inspectMetadataFile(const char *path, size_t expectedSize, MastPackageMetad
     return false;
   }
   char line[256]{};
-  size_t length = 0;
-  while (length < sizeof(line) - 1 && length < expectedSize) {
-    const int value = file.read();
-    if (value < 0) {
-      file.close();
-      snprintf(error, capacity, "source metadata read incomplete");
-      return false;
-    }
-    if (value == '\n') break;
-    line[length++] = char(value);
+  const size_t count = std::min(expectedSize, sizeof(line) - 1);
+  if (file.read(reinterpret_cast<uint8_t *>(line), count) != count) {
+    snprintf(error, capacity, "source metadata read incomplete");
+    return false;
   }
   file.close();
+  auto *newline = static_cast<char *>(memchr(line, '\n', count));
+  const size_t length = newline ? size_t(newline - line) : count;
+  line[length] = 0;
   if (length == sizeof(line) - 1 && length < expectedSize &&
       !strncmp(line, "--@meshcore-bot", 15)) {
     snprintf(error, capacity, "package metadata header exceeds 255 bytes");
@@ -297,10 +282,13 @@ bool inspectMetadataFile(const char *path, size_t expectedSize, MastPackageMetad
 }
 }
 const char *MastSource::slotPath(uint8_t slot) const {
-  static const char *const wasm[] = {"/command-bot/wa.lua", "/command-bot/wb.lua", "/command-bot/wc.lua"};
-  return wasmRuntime_ ? wasm[slot] : Slots[slot];
+  return botSourceSlot(wasmRuntime_, slot);
 }
-const char *MastSource::uploadPath() const { return wasmRuntime_ ? "/command-bot/wupload.lua" : UploadPath; }
+uint8_t MastSource::freeSlot() const {
+  uint8_t slot = 0;
+  while (slot == deployed_.active || slot == deployed_.previous) ++slot;
+  return slot;
+}
 const char *MastSource::journalKey() const { return wasmRuntime_ ? "wasm-source" : "source"; }
 size_t MastSource::bundledSize() const { return wasmRuntime_ ? 0 : strlen(BotDefaultSource); }
 #if ONCHIP_BOT_SINGLE_SESSION
@@ -353,7 +341,8 @@ const char *MastSource::journalError(const Journal &journal) {
   const auto &deployment = journal.deployment;
   const auto &upload = journal.upload;
   if (deployment.version != 1 || deployment.active > Bundled || deployment.previous > Bundled ||
-      upload.version != 1 || upload.size > BotSourceStageLimit ||
+      (upload.version != 1 && upload.version != 2) || upload.size > BotSourceStageLimit ||
+      (upload.version == 2 && upload.received != upload.size && upload.received % TransferBytes) ||
       upload.received > upload.size || upload.id[16])
     return "source journal invalid";
   for (unsigned i = 0; i < 4; ++i)
@@ -363,6 +352,23 @@ const char *MastSource::journalError(const Journal &journal) {
   return nullptr;
 }
 bool MastSource::begin() {
+  // Earlier versions kept incomplete transfers in separate scratch files.
+  // None of these names can be an active or rollback slot.
+  if (!wasmRuntime_) {
+    static const char *const obsolete[] = {
+      "/command-bot/upload.lua", "/command-bot/wupload.lua",
+#if defined(NRF52_PLATFORM)
+      "/command-bot/packet-0-3", "/command-bot/packet-1-3",
+#elif defined(MESHCORE_HOST_BOT_SOURCE) && MESHCORE_HOST_BOT_SOURCE
+      "/command-bot/packet-0.stage", "/command-bot/packet-1.stage",
+#else
+      "/packet-0.stage", "/packet-1.stage", "/cloudroom.stage",
+#endif
+    };
+    for (const auto *path : obsolete)
+      if (SPIFFS.exists(path) && !SPIFFS.remove(path))
+        Serial.printf("Could not remove obsolete transfer file %s\n", path);
+  }
 #if ONCHIP_BOT_WASM
   if (!wasmRuntime_ && !wasmSource_) {
     wasmSource_ = new (std::nothrow) MastSource(true);
@@ -393,7 +399,11 @@ bool MastSource::beginDeployment() {
   Journal journal;
   const bool loaded = mastRecord(journalKey(), &journal, sizeof(journal), false, present);
   deployed_ = journal.deployment;
+  buffer_.clear();
   upload_ = journal.upload;
+  // Version 1 progress refers to a separate scratch file. Keep both
+  // selections, but restart an unfinished pre-upgrade upload at byte zero.
+  if (upload_.version == 1) upload_ = {};
   const char *error = loaded ? journalError(journal) : "source journal invalid";
   if (error) {
     sealed_ = true; deployed_ = {}; upload_ = {};
@@ -430,13 +440,30 @@ void MastSource::publishReadiness() {
   if (!fault[0] && wasmBlocked)
     fault = "Error: retained Wasm selection/journal unavailable; restore Wasm-enabled firmware";
 #endif
+  commandBotService().setDeploymentBusy(phase_ != Phase::Idle || livePending_ || buffer_.used ||
+      packageFetch.pending || (wasmSource_ && (wasmSource_->phase_ != Phase::Idle ||
+      wasmSource_->livePending_ || wasmSource_->buffer_.used)));
   commandBotService().setSourceDeploymentState(luaReady, sealed_ || startupPending_,
                                                wasmReady, wasmBlocked, fault);
 }
-bool MastSource::save(const Deployment &deployment, const Upload &upload) {
-  Journal next{deployment, upload};
+MastSource::WriteResult MastSource::writeJournal(const Deployment &deployment, const Upload &upload) const {
+  Journal next{deployment, upload}, actual;
   bool present;
-  return mastRecord(journalKey(), &next, sizeof(next), true, present);
+  const bool saved = mastRecord(journalKey(), &next, sizeof(next), true, present);
+  const bool readable = mastRecord(journalKey(), &actual, sizeof(actual), false, present);
+  if (saved && readable && present && !memcmp(&next, &actual, sizeof(next))) return WriteResult::Complete;
+  // A failed NVS commit may already have changed the selected slot. Do not
+  // reuse either generation until the operator reconciles the journal.
+  if (!readable || (present && memcmp(&actual.deployment, &deployed_, sizeof(deployed_))) ||
+      (!present && deployed_.generation)) return WriteResult::Uncertain;
+  return WriteResult::JournalError;
+}
+bool MastSource::acceptJournal(WriteResult result) {
+  if (result == WriteResult::Uncertain) {
+    sealed_ = true;
+    strcpy(outcome_, "Error: source journal readback uncertain; use source retry before uploading");
+  }
+  return result == WriteResult::Complete;
 }
 bool MastSource::offlineLuaPublicationCurrent() const {
   // A disabled bot has no live namespace. Only an empty Wasm journal permits
@@ -446,6 +473,13 @@ bool MastSource::offlineLuaPublicationCurrent() const {
        wasmSource_->phase_ == Phase::Idle && !wasmSource_->livePending_ && !wasmSource_->publication_));
 }
 void MastSource::stop() {
+#ifdef ARDUINO_ARCH_ESP32
+  while (storage_ != Storage::Idle && !storageDone_.load()) vTaskDelay(1);
+#endif
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  storage_ = Storage::Idle;
+#endif
+  buffer_.clear();
   if (packageFetch.pending && !packageFetch.cancelling) {
     commandBotService().cancelPackageFetch();
     packageFetch.cancelling = true;
@@ -467,52 +501,32 @@ bool MastSource::recoveryRequired() const {
       (wasmSource_ && wasmSource_->recoveryRequired());
 }
 #endif
-bool MastSource::startCopy(const char *from, const char *to, size_t size, Phase phase) {
+void MastSource::queueValidation(uint8_t candidate) {
+  candidate_ = candidate;
 #if ONCHIP_BOT_SINGLE_SESSION
   commandBotService().setRuntimeAdmission(wasmRuntime_, false);
   commandBotService().cancelJobs();
-  snprintf(copyFrom_, sizeof(copyFrom_), "%s", from ? from : "");
-  snprintf(copyTo_, sizeof(copyTo_), "%s", to);
-  copySize_ = size; copyPhase_ = phase;
-  copyDeadline_ = millis() + 5000;
-  phase_ = Phase::AwaitCopy;
-#else
-  if (!validator().begin()) { fail("copy worker unavailable"); return false; }
-  if (!validator().copyFile(from, to, size)) {
-    stopValidation(); fail("copy admission failed"); return false;
-  }
-  phase_ = phase;
+  admissionDeadline_ = millis() + 5000;
 #endif
-  strcpy(outcome_, phase == Phase::CopyLive ? "source selected; live copy pending" :
-                                            "copying bounded source; activation not committed");
-  return true;
-}
-bool MastSource::prepareFile(uint8_t slot, Phase phase) {
-  return startCopy(slot < Bundled ? slotPath(slot) : nullptr, BotStagedSourcePath,
-                   slot < Bundled ? deployed_.sizes[slot] : bundledSize(), phase);
+  phase_ = Phase::CheckCandidate;
+  strcpy(outcome_, "verifying source; activation not committed");
 }
 bool MastSource::startValidation(uint8_t candidate) {
-  candidate_ = candidate;
 #if !ONCHIP_BOT_SINGLE_SESSION
   if (!validator().begin()) { fail("validation worker unavailable"); return false; }
 #endif
-  uint8_t hash[32];
-  size_t size;
-  if (candidate == Bundled) {
-    size = strlen(BotDefaultSource);
-    mesh::Utils::sha256(hash, sizeof(hash), reinterpret_cast<const uint8_t *>(BotDefaultSource), size);
-  } else if (candidate == deployed_.previous) {
-    size = deployed_.sizes[candidate];
-    memcpy(hash, deployed_.hashes[candidate], 32);
-  } else {
-    size = upload_.size;
-    memcpy(hash, upload_.hash, 32);
-  }
-  if (!validator().stageFile(size, hash)) {
-    stopValidation(); fail("validation admission failed"); return false;
+  const bool previous = candidate == deployed_.previous;
+  const bool admitted = candidate == Bundled ?
+      validator().stage(BotDefaultSource, bundledSize()) :
+      validator().stageFile(previous ? deployed_.sizes[candidate] : upload_.size,
+                            previous ? deployed_.hashes[candidate] : upload_.hash, 0, slotPath(candidate));
+  if (!admitted) {
+#if ONCHIP_BOT_SINGLE_SESSION
+    if (int32_t(millis() - admissionDeadline_) < 0) return false;
+#endif
+    fail("validation admission failed"); return false;
   }
   phase_ = Phase::Validating;
-  strcpy(outcome_, "verifying source; activation not committed");
   return true;
 }
 bool MastSource::metadata(uint8_t slot, MastPackageMetadata &value, char *error, size_t capacity) const {
@@ -591,17 +605,13 @@ bool MastSource::acceptPackageFetch(const BotHttpsFetchResult &result) {
       result.bytes > sourceLimit() ||
       memcmp(result.sha256, packageFetch.hash, sizeof(packageFetch.hash)) ||
       !packageSourceSink.committed(result.bytes, result.sha256)) {
-    if (!abortPackageSource("package sink completion mismatch"))
-      fail("package staging cleanup failed; active source retained");
-    else
-      fail("streamed package bytes/hash do not match the accepted fetch");
+    packageSourceSink.abort("package sink completion mismatch");
+    fail("streamed package bytes/hash do not match the accepted fetch");
     return false;
   }
   if (upload_.size) {
-    if (!abortPackageSource("source upload already exists"))
-      fail("package staging cleanup failed; active source retained");
-    else
-      fail("cancel the existing source upload before package fetch");
+    packageSourceSink.abort("source upload already exists");
+    fail("cancel the existing source upload before package fetch");
     return false;
   }
   MastPackageMetadata active, candidate;
@@ -610,37 +620,25 @@ bool MastSource::acceptPackageFetch(const BotHttpsFetchResult &result) {
       !inspectMetadataFile(uploadPath(), result.bytes, candidate, error, sizeof(error)) ||
       !candidate.present ||
       !compatible(active, candidate, false, error, sizeof(error))) {
-    if (!abortPackageSource("incompatible package metadata"))
-      fail("package staging cleanup failed; active source retained");
-    else
-      fail(error[0] ? error : "streamed source requires a compatible package manifest");
+    packageSourceSink.abort("incompatible package metadata");
+    fail(error[0] ? error : "streamed source requires a compatible package manifest");
     return false;
   }
-  for (candidate_ = 0; candidate_ < Bundled; ++candidate_)
-    if (candidate_ != deployed_.active && candidate_ != deployed_.previous) break;
-  if (candidate_ >= Bundled) {
-    if (!abortPackageSource("no source slot available"))
-      fail("package staging cleanup failed; active source retained");
-    else
-      fail("no source slot available for streamed package");
-    return false;
-  }
+  candidate_ = freeSlot();
   Upload next;
+  next.version = 2;
   next.size = next.received = result.bytes;
   memcpy(next.hash, result.sha256, sizeof(next.hash));
   for (unsigned i = 0; i < 8; ++i)
     snprintf(next.id + i * 2, sizeof(next.id) - i * 2, "%02x", result.sha256[i]);
   if (!save(deployed_, next)) {
-    if (!abortPackageSource("source journal commit failed"))
-      fail("package staging cleanup failed; active source retained");
-    else
-      fail("streamed package source journal commit failed");
+    packageSourceSink.abort("source journal commit failed");
+    fail("streamed package source journal commit failed");
     return false;
   }
   upload_ = next;
   removing_ = false;
-  if (!startCopy(uploadPath(), BotStagedSourcePath, result.bytes, Phase::CopyCandidate))
-    return false;
+  queueValidation(candidate_);
   snprintf(outcome_, sizeof(outcome_), "package %.16s received; verifying before activation",
            upload_.id);
   return true;
@@ -650,7 +648,94 @@ bool MastSource::acceptPackageFetch(const BotHttpsFetchResult &result) {
   return false;
 #endif
 }
-void MastSource::execute(const char *input, char *reply, size_t capacity) {
+MastSource::WriteResult MastSource::writeBlock() const {
+  const auto path = uploadPath();
+  if (!writeDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used))
+    return WriteResult::FileError;
+  if (!verifyDeploymentBlock(path, upload_.received, buffer_.bytes.get(), buffer_.used))
+    return WriteResult::ReadError;
+  auto next = upload_;
+  next.received += buffer_.used;
+  return writeJournal(deployed_, next);
+}
+
+void MastSource::finishBlock(WriteResult result, char *reply, size_t capacity) {
+  if (acceptJournal(result)) {
+    upload_.received += buffer_.used;
+    buffer_.clear();
+    snprintf(reply, capacity, "ACK %s next=%u", upload_.id, unsigned((upload_.received + 47) / 48));
+    return;
+  }
+  const char *error = sealed_ ? outcome_ :
+      result == WriteResult::FileError ? "Error: incomplete block write; retry the block" :
+      result == WriteResult::ReadError ? "Error: block readback failed; retry the block" :
+      "Error: chunk progress commit failed; retry the block";
+  snprintf(reply, capacity, "%s", error);
+}
+
+bool MastSource::checkCandidate(char *error, size_t capacity) const {
+  MastPackageMetadata active, candidate;
+  return metadata(deployed_.active, active, error, capacity) &&
+         inspectMetadataFile(slotPath(candidate_), upload_.size, candidate, error, capacity) &&
+         compatible(active, candidate, false, error, capacity);
+}
+
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+// A block write and preflight use the same single storage slot. Dispatch
+// freezes the selection and upload until it consumes the worker's result.
+void MastSource::runStorage() {
+  if (storage_ == Storage::Block) writtenResult_ = writeBlock();
+  else {
+    metadataError_[0] = 0;
+    compatible_ = checkCandidate(metadataError_, sizeof(metadataError_));
+  }
+  storageDone_.store(true);
+}
+bool MastSource::startStorage(Storage operation) {
+  if (storage_ != Storage::Idle) return false;
+  storageDone_ = false;
+  storage_ = operation;
+#ifdef ARDUINO_ARCH_ESP32
+  auto task = [](void *arg) {
+    static_cast<MastSource *>(arg)->runStorage();
+    vTaskDelete(nullptr);
+  };
+  if (xTaskCreatePinnedToCore(task, "source-io", 6144, this, 1, nullptr, 0) != pdPASS) {
+    storage_ = Storage::Idle;
+    return false;
+  }
+#else
+  runStorage();
+#endif
+  return true;
+}
+#endif
+
+bool MastSource::pollBlock(uint32_t token, char *reply, size_t capacity) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if ((token & 1) && wasmSource_) return wasmSource_->pollBlock(token, reply, capacity);
+  if ((token >> 1) == sequence_ && (token & 1) == wasmRuntime_) {
+    if (storage_ == Storage::Block) return false;
+    snprintf(reply, capacity, "%s", receipt_);
+    return true;
+  }
+#endif
+  snprintf(reply, capacity, "Error: block receipt expired; resume with begin");
+  return true;
+}
+
+void MastSource::execute(const char *input, char *reply, size_t capacity, Block *block) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (storage_ == Storage::Block) {
+    if (strcmp(input, "status") && strcmp(input, "hash")) {
+      snprintf(reply, capacity, "Error: source block write pending"); return;
+    }
+  } else {
+    buffer_.expire(millis());
+  }
+#else
+  buffer_.expire(millis());
+#endif
   const auto respond = [&](const char *text) { snprintf(reply, capacity, "%s", text); };
   if (!wasmRuntime_ && !strncmp(input, "wasm ", 5)) {
     if (!wasmSource_) {
@@ -666,7 +751,7 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
         (!liveActive_ && strcmp(command, "remove") && strcmp(command, "retry")))) {
       respond("Error: Lua source activation busy or pending; apply or remove it first"); return;
     }
-    wasmSource_->execute(command, reply, capacity);
+    wasmSource_->execute(command, reply, capacity, block);
     publishReadiness();
     return;
   }
@@ -682,6 +767,11 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
       !strcmp(input, "hash") || !strcmp(input, "metadata") || !strcmp(input, "help");
   const bool packageCancel = !strcmp(input, "cancel") && packageFetch.pending &&
       packageFetch.wasm == wasmRuntime_;
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (!readOnly && wasmSource_ && wasmSource_->storage_ == Storage::Block) {
+    respond("Error: Wasm source block write pending"); return;
+  }
+#endif
   if (!readOnly && !packageCancel && !wasmRuntime_ && wasmSource_ &&
       (wasmSource_->phase_ != Phase::Idle || wasmSource_->livePending_ || wasmSource_->publication_ ||
        (!wasmSource_->liveActive_ && strcmp(input, "remove") && strcmp(input, "retry")))) {
@@ -691,6 +781,12 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
     if (!strcmp(input, "retry")) {
       liveRetries_ = 0; retryAt_ = 0;
       const bool loaded = beginDeployment();
+      if (loaded && deployed_.active == Bundled) {
+        // Reconcile a removal that may have reached NVS before its reply.
+        livePending_ = true;
+        liveActive_ = false;
+        startupPending_ = true;
+      }
       publishReadiness();
       respond(loaded ? "Accepted source journal retry; inspect source status" : outcome_);
       return;
@@ -710,11 +806,23 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
             "Removed corrupt deployment journal; restoring bundled handlers"); return;
   }
   if (!strcmp(input, "status")) {
-    snprintf(reply, capacity, "gen=%u active=%u prev=%u size=%u upload=%s next=%u/%u; %s",
+    const char *state = livePending_ || phase_ != Phase::Idle || (packageFetch.pending && packageFetch.wasm == wasmRuntime_)
+        ? "pending" : !strncmp(outcome_, "Error:", 6) ? "failed" :
+          liveActive_ ? "active" : "saved";
+    const int n = snprintf(reply, capacity, "gen=%u active=%u prev=%u size=%u upload=%s next=%u/%u state=%s; ",
              deployed_.generation, deployed_.active, deployed_.previous,
              unsigned(deployed_.active == Bundled ? bundledSize() : deployed_.sizes[deployed_.active]),
              upload_.size ? upload_.id : "none", (upload_.received + 47) / 48,
-             (upload_.size + 47) / 48, outcome_);
+             (upload_.size + 47) / 48, state);
+    if (n < 0 || size_t(n) >= capacity) return;
+    // Keep the recovery action visible even in a nonce-tagged LoRa reply.
+    if (strlen(outcome_) >= capacity - n && !strncmp(outcome_, "Error: ", 7) && liveRetries_) {
+      const char *detail = outcome_ + 7;
+      if (!strncmp(detail, "/command-bot/", 13) && strstr(detail, ": ")) detail = strstr(detail, ": ") + 2;
+      snprintf(reply + n, capacity - n, "Error: %s; %.*s",
+               livePending_ ? "live retry pending" : wasmRuntime_ ? "use source wasm retry" : "use source retry",
+               int(strcspn(detail, ";")), detail);
+    } else snprintf(reply + n, capacity - n, "%s", outcome_);
     return;
   }
   if (!strcmp(input, "hash")) {
@@ -984,14 +1092,14 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
     } else {
       Upload next;
       next.size = size; strcpy(next.id, id); memcpy(next.hash, hash, 32);
-      auto file = SPIFFS.open(uploadPath(), "w");
-      if (!file) { respond("Error: upload file unavailable"); return; }
-      file.flush(); file.close();
+      next.version = 2;
       if (!save(deployed_, next)) {
         respond("Error: upload admission commit failed"); return;
       }
       upload_ = next;
     }
+    // Begin always restarts at the journal cursor, even on a fast reconnect.
+    buffer_.clear();
     snprintf(reply, capacity, "ACK %s next=%u", id, (upload_.received + 47) / 48);
     return;
   }
@@ -1001,47 +1109,67 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
       respond("Error: upload cancel commit failed"); return;
     }
     upload_ = empty;
-    if (SPIFFS.exists(uploadPath()) && !SPIFFS.remove(uploadPath())) {
-      respond("Error: cancelled but staging cleanup failed"); return;
-    }
+    buffer_.clear();
     respond("Upload cancelled; active source retained"); return;
   }
   if (!strncmp(input, "chunk ", 6)) {
     unsigned index;
     const unsigned lastChunk = unsigned((sourceLimit() + 47) / 48 - 1);
     char encoded[97];
-    if (sscanf(input, "chunk %16s %u %96s %c", id, &index, encoded, &extra) != 3 ||
-        !upload_.size || strcmp(id, upload_.id) || index > lastChunk) {
+    const bool parsed = block ? sscanf(input, "chunk %16s %u %c", id, &index, &extra) == 2 :
+        sscanf(input, "chunk %16s %u %96s %c", id, &index, encoded, &extra) == 3;
+    if (!parsed || !upload_.size || strcmp(id, upload_.id) || index > lastChunk) {
       respond("Error: invalid upload/chunk"); return;
     }
-    const size_t offset = size_t(index) * 48;
-    if (offset > upload_.received || offset >= upload_.size) {
-      snprintf(reply, capacity, "Error: expected chunk %u", (upload_.received + 47) / 48); return;
+    const size_t offset = size_t(index) * TransferCell;
+    const size_t cursor = upload_.received + buffer_.used;
+    if (offset > cursor || offset >= upload_.size) {
+      snprintf(reply, capacity, "Error: expected chunk %u", unsigned((cursor + 47) / 48)); return;
     }
-    const size_t n = upload_.size - offset < 48 ? upload_.size - offset : 48;
-    uint8_t bytes[48], check[48];
-    if (!decode(encoded, bytes, n)) { respond("Error: invalid chunk hex/length"); return; }
-    auto file = SPIFFS.open(uploadPath(), offset < upload_.received ? "r" : "r+");
-    if (!file || !file.seek(offset)) { respond("Error: staging seek failed"); return; }
+    const size_t remaining = upload_.size - offset;
+    const size_t n = block ? block->size : std::min(remaining, TransferCell);
+    uint8_t decoded[TransferCell];
+    if (!n || n > TransferBytes || n > remaining || (n != remaining && n % TransferCell) ||
+        (!block && !decode(encoded, decoded, n))) {
+      respond("Error: invalid chunk hex/length"); return;
+    }
+    const auto *bytes = block ? block->bytes : decoded;
     if (offset < upload_.received) {
-      if (file.read(check, n) != n || memcmp(check, bytes, n)) {
+      if (offset + n > upload_.received || !verifyDeploymentBlock(uploadPath(), offset, bytes, n, false)) {
         respond("Error: conflicting duplicate chunk"); return;
       }
     } else {
-      if (file.write(bytes, n) != n) { respond("Error: incomplete chunk write"); return; }
-      file.flush(); file.close();
-      file = SPIFFS.open(uploadPath(), "r");
-      if (!file || !file.seek(offset) || file.read(check, n) != n || memcmp(check, bytes, n)) {
-        respond("Error: chunk readback failed"); return;
+      const size_t at = offset - upload_.received;
+      if (at > TransferBytes - n) {
+        respond("Error: previous block was not saved; resume with begin"); return;
       }
-      auto next = upload_;
-      next.received = offset + n;
-      if (!save(deployed_, next)) {
-        respond("Error: chunk progress commit failed; retry same chunk"); return;
+      if (!buffer_.acquire(millis())) { respond("Error: upload buffer unavailable"); return; }
+      auto *cell = buffer_.bytes.get() + at;
+      const size_t overlap = std::min(n, cursor - offset);
+      if (overlap && memcmp(cell, bytes, overlap)) {
+        respond("Error: conflicting duplicate chunk"); return;
       }
-      upload_ = next;
+      memcpy(cell + overlap, bytes + overlap, n - overlap);
+      buffer_.used += n - overlap;
+      if (buffer_.used == TransferBytes || upload_.received + buffer_.used == upload_.size) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+        if (block) {
+          // Lend the immutable block and journal to one writer. Dispatch
+          // publishes its result even if the client has disconnected.
+          if (!startStorage(Storage::Block)) {
+            respond("Error: source writer unavailable; retry the block"); return;
+          }
+          sequence_ = (sequence_ % 0x7fffffff) + 1;
+          block->pending = (sequence_ << 1) | wasmRuntime_;
+          return;
+        }
+#endif
+        finishBlock(writeBlock(), reply, capacity);
+        return;
+      }
     }
-    snprintf(reply, capacity, "ACK %s next=%u", id, (upload_.received + 47) / 48);
+    snprintf(reply, capacity, "ACK %s next=%u%s", id,
+             unsigned((upload_.received + buffer_.used + 47) / 48), buffer_.used ? " buffered" : "");
     return;
   }
   if (!strncmp(input, "read ", 5)) {
@@ -1091,11 +1219,8 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
         respond("Error: active Lua sources changed; download and reconcile before installing"); return;
       }
     }
-    for (candidate = 0; candidate < 3; ++candidate)
-      if (candidate != deployed_.active && candidate != deployed_.previous) break;
-    if (!startCopy(uploadPath(), BotStagedSourcePath, upload_.size, Phase::CopyCandidate)) {
-      respond(outcome_); return;
-    }
+    candidate = freeSlot();
+    queueValidation(candidate);
   } else if (!strcmp(input, "rollback") || !strcmp(input, "remove")) {
     removing_ = !strcmp(input, "remove");
     candidate = !strcmp(input, "rollback") ? deployed_.previous : Bundled;
@@ -1116,9 +1241,7 @@ void MastSource::execute(const char *input, char *reply, size_t capacity) {
       respond("Error: no different recoverable source"); return;
     }
     if (wasmRuntime_ && candidate == Bundled) phase_ = Phase::AwaitPublication;
-    else if (!prepareFile(candidate, Phase::CopyCandidate)) {
-      respond(outcome_); return;
-    }
+    else queueValidation(candidate);
   } else { respond("Error: unknown source command"); return; }
   candidate_ = candidate;
   respond("Accepted verification; source status reports durable activation outcome");
@@ -1131,19 +1254,12 @@ uint32_t MastSource::hostWaitMs() {
   const uint32_t now = millis();
   if (wasmSource_ && phase_ == Phase::Idle && !livePending_)
     wait = wasmSource_->hostWaitMs();
-  if (phase_ == Phase::Commit || phase_ == Phase::AwaitStageLive) return 0;
+  if (buffer_.bytes) botEarlier(wait, now, buffer_.touched + TransferIdleMs);
+  if (phase_ == Phase::Commit || phase_ == Phase::CheckCandidate) return 0;
   if (phase_ == Phase::AwaitPublication && !bot.jobsInUse() && bot.sourceReady()) return 0;
-  if ((phase_ == Phase::CopyCandidate || phase_ == Phase::CopyDurable ||
-       phase_ == Phase::CopyLive || phase_ == Phase::Validating || phase_ == Phase::Recover) &&
-      validator().resultReady()) return 0;
+  if ((phase_ == Phase::Validating || phase_ == Phase::Recover) && validator().resultReady()) return 0;
   if ((phase_ == Phase::StageLive || phase_ == Phase::ActivateLive) &&
       bot.hostSourceResultReady()) return 0;
-#if ONCHIP_BOT_SINGLE_SESSION
-  if (phase_ == Phase::AwaitCopy) {
-    if (!validator().busy()) return 0;
-    botEarlier(wait, now, copyDeadline_);
-  }
-#endif
   if (phase_ == Phase::Idle && livePending_ && bot.sourceReady())
     botEarlier(wait, now, retryAt_ ? retryAt_ : now);
   return wait;
@@ -1154,6 +1270,14 @@ void MastSource::loop() {
   publishReadiness();
 }
 void MastSource::serviceLoop() {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  if (storage_ == Storage::Block) {
+    if (!storageDone_.load()) return;
+    finishBlock(writtenResult_, receipt_, sizeof(receipt_));
+    storage_ = Storage::Idle;
+  }
+#endif
+  buffer_.expire(millis());
   if (wasmSource_ && phase_ == Phase::Idle && !livePending_) {
     wasmSource_->loop();
     if (wasmSource_->phase_ != Phase::Idle || wasmSource_->livePending_) return;
@@ -1163,17 +1287,15 @@ void MastSource::serviceLoop() {
   if (packageFetch.pending && packageFetch.wasm == wasmRuntime_) {
     BotHttpsFetchResult result{};
     if (!bot.pollPackageFetch(result)) {
-      const bool cleaned = abortPackageSource("package fetch result unavailable");
+      packageSourceSink.abort("package fetch result unavailable");
       clearPackageFetch();
-      fail(cleaned ? "native package fetch result unavailable; active source retained" :
-                     "native package fetch result unavailable and staging cleanup failed");
+      fail("native package fetch result unavailable; active source retained");
       return;
     }
     if (result.id != packageFetch.id) {
-      const bool cleaned = abortPackageSource("unexpected package fetch ID");
+      packageSourceSink.abort("unexpected package fetch ID");
       clearPackageFetch();
-      fail(cleaned ? "package fetch completion ID mismatch; active source retained" :
-                     "package fetch ID mismatch and staging cleanup failed");
+      fail("package fetch completion ID mismatch; active source retained");
       return;
     }
     if (result.state == BotHttpsFetchResult::Queued) {
@@ -1189,15 +1311,13 @@ void MastSource::serviceLoop() {
         strnlen(result.rpcCode, sizeof(result.rpcCode)) == sizeof("cancelled") - 1 &&
         !memcmp(result.rpcCode, "cancelled", sizeof("cancelled") - 1);
     if (result.state == BotHttpsFetchResult::Unknown) {
-      const bool cleaned = abortPackageSource("package fetch failed");
+      packageSourceSink.abort("package fetch failed");
       clearPackageFetch();
-      if (cleaned && cancelled)
+      if (cancelled)
         strcpy(outcome_,
                "package fetch cancelled; active source retained; remote GET outcome unknown");
       else
-        fail(cleaned ?
-            "package GET outcome unknown after submission; inspect status before retry" :
-            "package GET outcome unknown; staging cleanup failed; inspect status");
+        fail("package GET outcome unknown after submission; inspect status before retry");
       return;
     }
     if (result.state == BotHttpsFetchResult::Failed) {
@@ -1205,30 +1325,24 @@ void MastSource::serviceLoop() {
       if (result.error[0])
         snprintf(fetchError, sizeof(fetchError), "%.*s",
                  int(sizeof(result.error)), result.error);
-      const bool cleaned = abortPackageSource("package fetch failed");
+      packageSourceSink.abort("package fetch failed");
       clearPackageFetch();
-      if (!cleaned)
-        fail("package staging cleanup failed; active source retained");
-      else if (cancelled)
+      if (cancelled)
         strcpy(outcome_, "package fetch cancelled; active source retained");
       else
         fail(fetchError[0] ? fetchError : "native package GET failed");
       return;
     }
     if (packageFetch.cancelling) {
-      const bool cleaned = abortPackageSource("package fetch cancelled");
+      packageSourceSink.abort("package fetch cancelled");
       clearPackageFetch();
-      if (!cleaned)
-        fail("package fetch cancelled but staging cleanup failed; active source retained");
-      else
-        strcpy(outcome_, "package fetch cancelled; active source retained");
+      strcpy(outcome_, "package fetch cancelled; active source retained");
       return;
     }
     if (result.state != BotHttpsFetchResult::Complete) {
-      const bool cleaned = abortPackageSource("invalid package fetch state");
+      packageSourceSink.abort("invalid package fetch state");
       clearPackageFetch();
-      fail(cleaned ? "invalid native package fetch completion state" :
-                     "invalid package fetch state and staging cleanup failed");
+      fail("invalid native package fetch completion state");
       return;
     }
     packageFetch.pending = false;
@@ -1258,58 +1372,31 @@ void MastSource::serviceLoop() {
     }
     return;
   }
-  if (phase_ == Phase::AwaitCopy) {
-    if (!validator().copyFile(copyFrom_[0] ? copyFrom_ : nullptr, copyTo_, copySize_, publication_)) {
-      if (int32_t(millis() - copyDeadline_) >= 0) {
-        if (copyPhase_ == Phase::CopyLive)
-          liveFailed("Lua live source copy busy for 5s; prior source retained");
-        else fail("Lua source copy busy for 5s; prior source retained");
-      }
-      return;
-    }
-    phase_ = copyPhase_;
-  }
 #endif
-  if (phase_ == Phase::CopyCandidate || phase_ == Phase::CopyDurable || phase_ == Phase::CopyLive) {
-    BotWorker::Result result;
-    if (!pollValidation(result)) return;
-    stopValidation();
-    Serial.printf("Mast source copy/readback: %u ms, ok=%u\n", result.sourceReadMs, result.ok);
-    const auto copied = phase_;
-    phase_ = Phase::Idle;
-    if (!result.ok) {
-      if (copied == Phase::CopyLive) liveFailed(result.error);
-      else fail(result.error);
-      return;
-    }
-    if (copied == Phase::CopyCandidate) {
-      if (!removing_) {
-        MastPackageMetadata active, candidate;
-        char error[96]{};
-        const size_t candidateSize = candidate_ == Bundled ? strlen(BotDefaultSource) :
-            candidate_ == deployed_.previous ? deployed_.sizes[candidate_] : upload_.size;
-        if (!metadata(deployed_.active, active, error, sizeof(error)) ||
-            !inspectMetadataFile(BotStagedSourcePath, candidateSize, candidate, error, sizeof(error))) {
-          fail(error[0] ? error : "package metadata compatibility failed");
-          return;
-        }
-        if (candidate_ == Bundled) {
-          candidate.bundled = true;
-          if (!candidate.present) {
-            strcpy(candidate.schema, "none");
-            strcpy(candidate.rollback, "none");
-          }
-        }
-        if (!compatible(active, candidate, candidate_ == deployed_.previous,
-                        error, sizeof(error))) {
-          fail(error[0] ? error : "package metadata compatibility failed");
-          return;
-        }
+  if (phase_ == Phase::CheckCandidate) {
+#if ONCHIP_BOT_SINGLE_SESSION
+    if (validator().busy() && int32_t(millis() - admissionDeadline_) < 0) return;
+#endif
+    if (candidate_ < Bundled && candidate_ != deployed_.previous) {
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+      if (storage_ == Storage::Idle && !startStorage(Storage::Metadata)) {
+        fail("source metadata worker unavailable");
+        return;
       }
-      startValidation(candidate_);
-      return;
+      if (!storageDone_.load()) return;
+      storage_ = Storage::Idle;
+      const char *error = metadataError_;
+      if (!compatible_) {
+#else
+      char error[96]{};
+      if (!checkCandidate(error, sizeof(error))) {
+#endif
+        fail(error[0] ? error : "package metadata compatibility failed");
+        return;
+      }
     }
-    phase_ = copied == Phase::CopyDurable ? Phase::Commit : Phase::AwaitStageLive;
+    startValidation(candidate_);
+    return;
   }
   if (phase_ == Phase::Validating) {
     BotWorker::Result result;
@@ -1340,11 +1427,6 @@ void MastSource::serviceLoop() {
       }
       publication_ = token;
     }
-    stopValidation();
-    if (candidate_ < Bundled && candidate_ != deployed_.previous) {
-      startCopy(BotStagedSourcePath, slotPath(candidate_), upload_.size, Phase::CopyDurable);
-      return;
-    }
     phase_ = Phase::Commit;
   }
   if (phase_ == Phase::Commit) {
@@ -1366,15 +1448,30 @@ void MastSource::serviceLoop() {
     ++next.generation; next.previous = next.active; next.active = candidate_;
     Upload empty;
     if (!save(next, empty)) {
-      fail("activation journal commit failed; old source retained"); return;
+      fail(sealed_ ? "activation journal readback uncertain; use source retry before uploading" :
+                     "activation journal commit failed; old source retained");
+      return;
     }
     deployed_ = next;
     publicationDurable_ = true;
     upload_ = empty;
+    buffer_.clear();
     livePending_ = true;
     liveActive_ = false;
     liveRetries_ = 0; retryAt_ = 0;
     strcpy(outcome_, "source durably saved; live activation pending");
+#if !ONCHIP_BOT_SINGLE_SESSION
+    if (publication_ && bot.sourceReady() && !(wasmRuntime_ && candidate_ == Bundled)) {
+      bot.setRuntimeAdmission(wasmRuntime_, false);
+      if (bot.activateStaged(publication_, &validator())) {
+        livePending_ = false;
+        phase_ = Phase::ActivateLive;
+      }
+    }
+    // Offline saves, startup and retries use the verified file loader.
+    stopValidation();
+#endif
+    return;
   }
   if (phase_ == Phase::Idle && livePending_) {
     if (retryAt_ && int32_t(millis() - retryAt_) < 0) return;
@@ -1400,16 +1497,11 @@ void MastSource::serviceLoop() {
       livePending_ = false; phase_ = Phase::ActivateLive; return;
     }
     livePending_ = false;
-    if (!prepareFile(deployed_.active, Phase::CopyLive)) liveFailed("live copy unavailable");
-    return;
-  }
-  if (phase_ == Phase::AwaitStageLive) {
-    uint8_t hash[32];
-    const size_t size = deployed_.active == Bundled ? strlen(BotDefaultSource) : deployed_.sizes[deployed_.active];
-    if (deployed_.active == Bundled)
-      mesh::Utils::sha256(hash, 32, reinterpret_cast<const uint8_t *>(BotDefaultSource), size);
-    else memcpy(hash, deployed_.hashes[deployed_.active], 32);
-    if (!bot.stageSourceFile(size, hash, publication_)) {
+    const bool admitted = deployed_.active == Bundled ?
+        bot.stageSource(BotDefaultSource, bundledSize(), publication_) :
+        bot.stageSourceFile(deployed_.sizes[deployed_.active], deployed_.hashes[deployed_.active],
+                            publication_, slotPath(deployed_.active));
+    if (!admitted) {
       liveFailed(wasmRuntime_ ? "Wasm live staging refused; saved source retained" :
                                "Lua live staging refused; saved source retained");
       return;

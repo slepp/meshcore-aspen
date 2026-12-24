@@ -219,7 +219,11 @@ struct CommandBot::Core : mesh::Mesh {
     PeerRoute route;
   } contacts[16];
   BotLearnedState learned;
-  bool learnedPending = false;
+#if !defined(NRF52_PLATFORM)
+  ContactRefresh localAdverts;
+#endif
+  uint16_t learnedRemaining = 0;
+  bool learnedClockBlocked = false, learnedMore = false;
   uint32_t liveFrequency = 0, liveBandwidth = 0;
   uint8_t liveSf = 0, liveCr = 0;
   bool livePhyKnown = false;
@@ -301,6 +305,9 @@ struct CommandBot::Core : mesh::Mesh {
     bool used = false, collecting = false, deferred = false, cancelled = false, suppressReply = false;
     uint32_t job = 0, collectionStart = 0;
     uint32_t notBefore = 0, adminTicket = 0;
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+    uint32_t replayTicket = 0;
+#endif
     uint8_t dmTarget[32]{};
     BotEvent event{};
     uint8_t secret[32]{};
@@ -608,9 +615,9 @@ struct CommandBot::Core : mesh::Mesh {
     uint32_t earliest = 0, latest = 0;
     return trustedNetworkTime(earliest, latest) ? earliest : 0;
   }
-  void heardContact(Contact &contact) {
+  void heardContact(Contact &contact, bool refresh = false) {
     contact.heard = millis(); contact.heardUtc = learnedUtc();
-    learned.changed(millis());
+    learned.changed(millis(), refresh);
   }
   void learnedPath(Contact &contact) {
     contact.learnedRoute = true;
@@ -644,10 +651,11 @@ struct CommandBot::Core : mesh::Mesh {
            learned.data.sf == profile.sf && learned.data.cr == profile.cr;
   }
   void restoreLearned() {
-    learned.load(self_id.pub_key); learnedPending = true;
+    learned.load(self_id.pub_key);
+    learnedRemaining = UINT16_MAX;
     expireLearned();
   }
-  void expireLearned() {
+  void expireLearned(bool drain = false) {
     const auto profile = owner.radio_.configuration();
     if (livePhyKnown && (liveFrequency != profile.freq_hz || liveBandwidth != profile.bw_hz ||
         liveSf != profile.sf || liveCr != profile.cr)) {
@@ -665,12 +673,23 @@ struct CommandBot::Core : mesh::Mesh {
     }
     const uint32_t utc = learnedUtc();
     // Keep the original receipt times while UTC is unavailable. A reboot never renews cache age.
+    learnedMore = false;
+    learnedClockBlocked = !utc && learnedRemaining;
     if (!utc) return;
-    if (learnedPending) {
-      learnedPending = false;
-      for (const auto &entry : learned.data.entries) {
-        if (!entry.advertSize && entry.routeLength == 0xff) continue;
-        if (entry.acceptedUtc && utc < entry.acceptedUtc) { learnedPending = true; continue; }
+    if (learnedRemaining) {
+      // Check at most one signature per dispatch. Only future receipts wait
+      // for the clock. Never retry a rejected signature on an unrelated tick.
+      bool checkedAdvert = false;
+      static_assert(sizeof(learned.data.entries) / sizeof(learned.data.entries[0]) == 16,
+                    "One pending bit per saved contact");
+      for (unsigned i = 0; i < 16; ++i) {
+        const uint16_t bit = 1u << i;
+        if (!(learnedRemaining & bit)) continue;
+        const auto &entry = learned.data.entries[i];
+        if (!entry.advertSize && entry.routeLength == 0xff) { learnedRemaining &= ~bit; continue; }
+        if (utc < entry.acceptedUtc) { learnedClockBlocked = true; continue; }
+        if (!drain && checkedAdvert && entry.advertSize) { learnedMore = true; continue; }
+        learnedRemaining &= ~bit;
         if (!entry.acceptedUtc || utc - entry.acceptedUtc >= BotLearnedState::ContactSeconds) continue;
         Contact *slot = nullptr; bool known = false;
         for (auto &contact : contacts) {
@@ -678,6 +697,7 @@ struct CommandBot::Core : mesh::Mesh {
           if (!contact.used && !slot) slot = &contact;
         }
         if (known || !slot) continue;
+        if (entry.advertSize) checkedAdvert = true;
         Contact candidate{}; candidate.id = mesh::Identity(entry.key);
         if (candidate.id.matches(self_id.pub_key) ||
             (entry.advertSize ? !signedContact(candidate, entry.advert, entry.advertSize) :
@@ -714,9 +734,12 @@ struct CommandBot::Core : mesh::Mesh {
       }
     }
   }
-  bool checkpointLearned(bool force = false) {
-    if (!learned.dirty || (!force && learned.wait(millis()))) return true;
-    if (learnedPending) return !force; // Wait for UTC before replacing quarantined records.
+  using Save = BotLearnedState::Save;
+  bool checkpointLearned(Save mode = Save::Periodic) {
+    learned.finish(mode == Save::Flush);
+    if (!learned.dirty || learned.busy() ||
+        (mode == Save::Periodic && learned.wait(millis(), owner.deploymentBusy_))) return true;
+    if (learnedRemaining) return mode != Save::Flush; // Never replace a partially restored snapshot.
     const auto profile = owner.radio_.configuration();
     learned.data.frequency = profile.freq_hz; learned.data.bandwidth = profile.bw_hz;
     learned.data.sf = profile.sf; learned.data.cr = profile.cr;
@@ -733,7 +756,7 @@ struct CommandBot::Core : mesh::Mesh {
         entry.routeUtc = contact.routeUtc;
       }
     }
-    return learned.save(millis(), force);
+    return learned.save(millis(), mode);
   }
   void onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id,
                     uint32_t timestamp, const uint8_t *data, size_t size) override {
@@ -760,9 +783,13 @@ struct CommandBot::Core : mesh::Mesh {
     // Any node can advertise a new identity, so a full table counts without taking the fault slot.
     if (!slot) { ++stats.rejected; return; }
     if (!slot->used || !slot->id.matches(id)) *slot = {};
+    bool refresh = false;
+#if !defined(NRF52_PLATFORM)
+    refresh = localAdverts.observe(*packet, slot->used);
+#endif
     slot->used = true;
     slot->observed = true;
-    slot->id = id; slot->advert = timestamp; heardContact(*slot);
+    slot->id = id; slot->advert = timestamp; heardContact(*slot, refresh);
     slot->acceptedUtc = learnedUtc();
     slot->signedSize = packet->writeTo(slot->signedAdvert);
     snprintf(slot->name, sizeof(slot->name), "%.32s", advert.getName());
@@ -791,13 +818,25 @@ struct CommandBot::Core : mesh::Mesh {
   }
   void neighbors(unsigned page, char *text, size_t capacity) const {
     unsigned count = 0;
-    const Contact *selected = nullptr;
-    for (const auto &contact : contacts) if (contact.used && contact.observed) {
-      if (++count == page) selected = &contact;
+    const uint32_t now = millis();
+    const Contact *seen[sizeof(contacts) / sizeof(contacts[0])];
+    // Insert the small contact cache in order, keeping ties in slot order.
+    // Local reflections carry no RF measurement and follow over-air adverts.
+    for (const auto &contact : contacts) {
+      if (!contact.used || !contact.observed) continue;
+      unsigned i = count++;
+      while (i) {
+        const auto &prev = *seen[i - 1];
+        if (prev.local != contact.local ? contact.local :
+            now - prev.observedAt <= now - contact.observedAt) break;
+        seen[i] = &prev;
+        --i;
+      }
+      seen[i] = &contact;
     }
     if (!count && page == 1) { snprintf(text, capacity, "No adverts heard"); return; }
-    if (!selected) { snprintf(text, capacity, "Error: neighbors has %u pages", count); return; }
-    const auto &c = *selected;
+    if (!page || page > count) { snprintf(text, capacity, "Error: neighbors has %u pages", count); return; }
+    const auto &c = *seen[page - 1];
     char key[9], rx[16] = "direct", route[20] = "unknown", signal[44] = "RF unmeasured";
     for (unsigned i = 0; i < 4; ++i) snprintf(key + 2 * i, 3, "%02x", c.id.pub_key[i]);
     if (c.observedWidth) snprintf(rx, sizeof(rx), "%u hops", c.observedHops);
@@ -808,11 +847,11 @@ struct CommandBot::Core : mesh::Mesh {
     char next[32]{};
     if (page < count) snprintf(next, sizeof(next), "; !neighbors %u", page + 1);
     const int size = snprintf(text, capacity, "Seen %u/%u %.20s %s; age %us; heard %s; route %s; %s%s",
-             page, count, c.name, key, unsigned(millis() - c.observedAt) / 1000,
+             page, count, c.name, key, unsigned(now - c.observedAt) / 1000,
              rx, route, signal, next);
     if (size >= int(capacity))
       snprintf(text, capacity, "Seen %u/%u %s; age %us; heard %s; route %s%s",
-               page, count, key, unsigned(millis() - c.observedAt) / 1000, rx, route, next);
+               page, count, key, unsigned(now - c.observedAt) / 1000, rx, route, next);
   }
   bool recoverContacts(const uint8_t *hash) {
     if (!owner.contactLookup_ ||
@@ -2020,6 +2059,12 @@ struct CommandBot::Core : mesh::Mesh {
     return true;
   }
   void finishRadio(Invocation &invocation, const char *error = nullptr, bool timeoutResult = false) {
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+    if (invocation.replayTicket) {
+      if (auto *admin = MastAdmin::service()) admin->abandonTimestamp(invocation.replayTicket);
+      invocation.replayTicket = 0;
+    }
+#endif
     if (!error && (!owner.worker_.ioCurrent(invocation.io.token) ||
                    (int32_t(millis() - invocation.deadline) >= 0 && !timeoutResult)))
       error = "Radio completion cancelled/late; effect may already have occurred";
@@ -2234,6 +2279,7 @@ struct CommandBot::Core : mesh::Mesh {
              strcmp(command, "reboot") && strcmp(command, "apply"))) {
           finishRadio(job, "Use bot help; credentials and bulk source/data require native management CLI/web"); continue;
         }
+#ifdef NRF52_PLATFORM
         auto *admin = MastAdmin::service();
         if (!admin->rememberTimestamp(job.event.sender, job.event.timestamp)) {
           finishRadio(job, "Owner command replay/old timestamp or durable replay storage unavailable"); continue;
@@ -2242,6 +2288,7 @@ struct CommandBot::Core : mesh::Mesh {
         admin->execute(command, reply, job.job);
         strcpy(job.result.value, reply.text); job.adminTicket = reply.ticket;
         finishRadio(job);
+#endif
 #else
         finishRadio(job, "Native owner administration not enabled in this build");
 #endif
@@ -2459,6 +2506,28 @@ struct CommandBot::Core : mesh::Mesh {
                     (job.io.kind == BotIoRequest::Trace && !job.result.transmitted) ?
                     "Native TX deadline; outcome unknown" :
                     job.io.kind == BotIoRequest::Trace ? "Native TRACE timed out" : "Native packet wait timed out");
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+      } else if (job.io.kind == BotIoRequest::Admin) {
+        auto *admin = MastAdmin::service();
+        // Wait within this invocation's original deadline. A completed save
+        // belongs to its caller until consumed, even across dispatch passes.
+        if (admin && !job.replayTicket && ownerKey(job.event)) {
+          if (admin->savingTimestamp()) continue;
+          job.replayTicket = admin->startTimestamp(job.event.sender, job.event.timestamp);
+        }
+        bool accepted = false;
+        if (admin && !admin->pollTimestamp(job.replayTicket, accepted)) continue;
+        if (!accepted || !ownerKey(job.event) ||
+            admin->lastTimestamp(job.event.sender) != job.event.timestamp) {
+          finishRadio(job, "Owner command replay/old timestamp or durable replay storage unavailable");
+          continue;
+        }
+        MastAdmin::Reply reply;
+        admin->execute(job.io.value, reply, job.job);
+        strcpy(job.result.value, reply.text);
+        job.adminTicket = reply.ticket;
+        finishRadio(job);
+#endif
       } else if (job.repeaterCommandWaiting) {
         startRepeaterCommand(job);
       } else if (job.findPathWaiting) {
@@ -3359,7 +3428,7 @@ void CommandBot::contactStatus(char *text, size_t capacity) const {
   const size_t used = strlen(text);
   if (used < capacity) snprintf(text + used, capacity - used,
       "; dirty=%u clock-wait=%u checkpoint=%us writes=%u save-error=%u save-ms=%u bad-cache=%u",
-      core_->learned.dirty, core_->learnedPending, BotLearnedState::CheckpointMs / 1000,
+      core_->learned.dirty, core_->learnedClockBlocked, core_->learned.interval() / 1000,
       core_->learned.writes, core_->learned.failed, core_->learned.saveMs, core_->learned.rejected);
 }
 
@@ -3646,17 +3715,35 @@ void CommandBot::radioPolicyCommand(const char *command, char *reply, size_t cap
   snprintf(reply, capacity, core_ ? "Saved and applied native command policy; in-flight work may finish or fail" :
                                   "Saved native command policy; applied on next bot startup");
 }
-bool CommandBot::learnedClockWait() const { return core_ && core_->learnedPending && core_->learned.dirty; }
+bool CommandBot::learnedClockWait() const { return core_ && core_->learnedClockBlocked && core_->learned.dirty; }
+bool CommandBot::prepareLearnedFlush(bool start) {
+  if (!core_) return true;
+  core_->learned.finish(false);
+  if (start && core_->learned.dirty && !core_->learned.busy()) {
+    core_->expireLearned(true);
+    if (!learnedClockWait()) core_->checkpointLearned(Core::Save::Prepare);
+  }
+  return !core_->learned.busy();
+}
 bool CommandBot::flushLearnedState() {
+  // Time can arrive between the last dispatch and a restart. Date recent
+  // observations and finish restoring the snapshot before deciding to save.
+  if (core_ && core_->learned.dirty) core_->expireLearned(true);
   // Saved records stay quarantined until trusted UTC arrives, so there is nothing
   // safe to write. A restart or update must not be refused for that.
-  return !core_ || learnedClockWait() || core_->checkpointLearned(true);
+  return !core_ || learnedClockWait() || core_->checkpointLearned(Core::Save::Flush);
 }
 void CommandBot::stop() {
   if (core_ && !flushLearnedState()) fault("Learned contacts checkpoint failed before bot stop");
   if (core_) {
     core_->adminAcknowledged(core_->adminReplyTicket, false);
-    for (const auto &job : core_->invocations) core_->adminAcknowledged(job.adminTicket, false);
+    for (const auto &job : core_->invocations) {
+#if MESHCORE_MAST_ADMIN && !defined(NRF52_PLATFORM)
+      if (job.replayTicket)
+        if (auto *admin = MastAdmin::service()) admin->abandonTimestamp(job.replayTicket);
+#endif
+      core_->adminAcknowledged(job.adminTicket, false);
+    }
   }
   worker_.stop();
   radio_.detach();
@@ -3673,8 +3760,9 @@ uint32_t CommandBot::hostWaitMs() const {
   if (!core_) return UINT32_MAX;
   if (radio_.hasBufferedEvents() || worker_.ownerWorkPending()) return 0;
   const uint32_t now = millis();
-  uint32_t wait = core_->packets.nextInboundWait(now);
-  if (!core_->learnedPending) wait = std::min(wait, core_->learned.wait(now));
+  uint32_t wait = std::min(core_->packets.nextInboundWait(now), worker_.dataUploadWait(now));
+  if (core_->learnedMore) return 0;
+  if (!core_->learnedRemaining) wait = std::min(wait, core_->learned.wait(now, deploymentBusy_));
   if (core_->initializing && core_->initializationRetryAt)
     botEarlier(wait, now, core_->initializationRetryAt);
   for (const auto &job : core_->invocations) if (job.used) {
@@ -3740,6 +3828,7 @@ void CommandBot::loop() {
     if (epoch <= 4102444800u) rtc_.synchronize(static_cast<uint32_t>(epoch));
   }
   rtc_.tick();
+  worker_.expireDataUpload(now);
   core_->expireLearned();
   core_->checkpointLearned();
   if (core_->initializing && core_->initializationRetryAt &&
@@ -4458,23 +4547,24 @@ const CommandBot::Counters &CommandBot::counters() const {
   static const Counters empty;
   return core_ ? core_->stats : empty;
 }
-bool CommandBot::stageSource(const char *source, size_t size) {
+bool CommandBot::stageSource(const char *source, size_t size, uint32_t publication) {
   if (!core_ || core_->sourceResultReady ||
-      !worker_.stage(source, size)) {
+      !worker_.stage(source, size, publication)) {
     fault("Command staging busy/invalid source size"); return false;
   }
   return true;
 }
-bool CommandBot::stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication) {
+bool CommandBot::stageSourceFile(size_t expectedSize, const uint8_t expectedSha256[32], uint32_t publication,
+                                 const char *path) {
   if (!core_ || core_->sourceResultReady ||
-      !worker_.stageFile(expectedSize, expectedSha256, publication)) {
+      !worker_.stageFile(expectedSize, expectedSha256, publication, path)) {
     fault("Command file staging busy/invalid manifest"); return false;
   }
   return true;
 }
-bool CommandBot::activateStaged(uint32_t publication) {
+bool CommandBot::activateStaged(uint32_t publication, BotWorker *validated) {
   if (!core_ || core_->collecting() || core_->sourceResultReady ||
-      !worker_.activate(publication)) {
+      !worker_.activate(publication, validated)) {
     fault("Command activation busy"); return false;
   }
   return true;

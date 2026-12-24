@@ -41,7 +41,7 @@ class WasmLifecycleTests(unittest.TestCase):
                          f"ACK {ident} next=0")
         for index, offset in enumerate(range(0, len(data), 48)):
             self.assertEqual(self.command(process, runtime, f"chunk {ident} {index} {data[offset:offset + 48].hex()}"),
-                             f"ACK {ident} next={index + 1}")
+                             f"ACK {ident} next={index + 1}" + (" buffered" if offset + 48 < len(data) and (index + 1) % 64 else ""))
         self.assertIn("Accepted verification", self.command(process, runtime, f"commit {ident}"))
         return digest
 

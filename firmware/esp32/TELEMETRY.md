@@ -347,6 +347,7 @@ VictoriaMetrics maps a measurement and field to `measurement_field`.
 | Measurement | Fields and semantics |
 | --- | --- |
 | `meshcore_info` | `schema=1`, informational gauge |
+| `meshcore_device` dispatch | `loop_peak_seconds` measures active work and `loop_gap_peak_seconds` measures the longest gap between loop starts since boot. `loop_gaps_50ms_total` and `loop_gaps_250ms_total` count gaps at or above each threshold. |
 | `meshcore_device` | `uptime_seconds`; `heap_{free,minimum,largest}_bytes`; `dma_{free,minimum,largest}_bytes`; `wifi_connected` (0/1); connected-only `wifi_rssi_dbm`, `wifi_uptime_seconds`; supported-only `psram_{total,free,minimum,largest}_bytes`, `battery_volts`, `mcu_temperature_celsius` |
 | `meshcore_radio` | `rx_packets_total`, `rx_errors_total`, `rx_estimated_seconds_total`; `tx_{accepted,rejected,succeeded,failed,unknown}_total`, `tx_rf_seconds_total`; gauges `queued`, `transmitting`, `carrier_wait`, `fault`, `credit_seconds`; configured-only `frequency_hz`, `bandwidth_hz`, `spreading_factor`, `coding_rate` (denominator), `tx_power_dbm` |
 | `meshcore_role` | Gauges `ready`, `identity_present`; when the source is available: `source_generation`, `queued`, `transmitting`, `credit_seconds`; source `tx_rf_seconds_total`, `tx_succeeded_total`, `tx_failed_total` |
@@ -397,7 +398,13 @@ For example, under VictoriaMetrics' default Influx mapping:
 rate(meshcore_radio_rx_packets_total{device="esp32-<hardware-id>"}[5m])
 meshcore_device_heap_free_bytes{device="esp32-<hardware-id>"}
 rate(meshcore_radio_tx_rf_seconds_total{device="esp32-<hardware-id>"}[5m])
+increase(meshcore_device_loop_gaps_250ms_total{device="esp32-<hardware-id>"}[1h])
 ```
+
+The two gap counters overlap. A 300 ms delay increments both. A gap can
+delay RF service. Compare it with radio errors and replies before attributing
+packet loss to the node. Read `stats work` twice around the operation to
+identify which part of dispatch took the most time.
 
 For fleet views, import the
 [Grafana dashboard](../../dashboards/grafana/README.md) using a normal

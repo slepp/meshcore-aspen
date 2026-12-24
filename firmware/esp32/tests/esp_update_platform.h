@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
+namespace onchip {
+inline bool checkpointReady = true;
+inline bool runtimeFlushReady() { return checkpointReady; }
+}
 #include <stdint.h>
+#include <cassert>
 #include <stddef.h>
 #include <string>
 #include <map>
@@ -34,6 +39,7 @@ inline int httpd_req_recv(httpd_req_t *r, char *out, size_t size) {
   size_t end = r->data.size() < r->stop ? r->data.size() : r->stop;
   if (r->offset >= end) return 0;
   size = size < end - r->offset ? size : end - r->offset;
+  if (size > 48) size = 48; // TCP can split any flash block.
   memcpy(out, r->data.data() + r->offset, size); r->offset += size; return size;
 }
 constexpr unsigned MALLOC_CAP_INTERNAL = 1 << 11, MALLOC_CAP_8BIT = 1 << 2;
@@ -93,6 +99,8 @@ inline int esp_ota_begin(const esp_partition_t *p, size_t n, unsigned *h) {
   ++begins; written.clear(); *h = 1; return n <= p->size ? 0 : -1;
 }
 inline int esp_ota_write(unsigned, const uint8_t *p, size_t n) {
+  assert(n && n <= 4096);
+  assert(written.size() % 4096 == 0);
   if (onWrite) onWrite();
   if (failWrite) return -1;
   written.insert(written.end(), p, p + n); return 0;
@@ -105,7 +113,10 @@ inline int esp_ota_set_boot_partition(const esp_partition_t *p) {
   ++switches; return 0;
 }
 inline int esp_ota_abort(unsigned) { ++aborts; return 0; }
-inline int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *s) { *s = bootState; return 0; }
+inline unsigned bootReads = 0;
+inline int esp_ota_get_state_partition(const esp_partition_t *, esp_ota_img_states_t *s) {
+  ++bootReads; *s = bootState; return 0;
+}
 inline int esp_ota_mark_app_valid_cancel_rollback() { ++confirms; bootState = ESP_OTA_IMG_VALID; return 0; }
 inline bool esp_ota_check_rollback_is_possible() { return bootState == ESP_OTA_IMG_PENDING_VERIFY; }
 inline unsigned rollbacks = 0;

@@ -13,7 +13,8 @@
 #include <map>
 #include <string>
 
-unsigned long millis() { return 0; }
+static unsigned long nowMs;
+unsigned long millis() { return nowMs; }
 void delay(unsigned long) {}
 using namespace onchip;
 namespace onchip { void cloudRoomBootResetForTest(); }
@@ -320,9 +321,9 @@ void uploads() {
   assert(command(chunkCommand(record, 193, 48)).find("size or hex invalid") != std::string::npos);
   assert(command(chunkCommand(record, 1, 48)).find("out of order") != std::string::npos);
   for (size_t index = 0; index < 193; ++index)
-    assert(command(chunkCommand(record, index, 48)) == "Cloud room chunk saved received=" + std::to_string(index * 48 + 48));
-  assert(command(chunkCommand(record, 193, 40)) == "Cloud room chunk saved received=9304");
-  assert(command(chunkCommand(record, 193, 40)) == "Cloud room chunk saved received=9304");
+    assert(command(chunkCommand(record, index, 48)) == "Cloud room chunk buffered received=" + std::to_string(index * 48 + 48));
+  assert(command(chunkCommand(record, 193, 40)) == "Cloud room chunk buffered received=9304");
+  assert(command(chunkCommand(record, 193, 40)) == "Cloud room chunk buffered received=9304");
   assert(command("config commit " + hex(record.data() + record.size() - 32, 8)) == "Cloud room settings saved; restart to apply");
   assert(savedFile().size() == 9304 && command("config hash") == fileDigest());
   assert(command("config status") == "Cloud room saved=1 enabled=1 aliases=1 live=0 upload=0 apply=restart");
@@ -332,7 +333,7 @@ void uploads() {
   memcpy(old.data(), &v1, sizeof(v1));
   assert(command("config begin " + std::string(LegacyDigest)) == "Cloud room upload ready received=0");
   for (size_t index = 0; index < 193; ++index) command(chunkCommand(old, index, 48));
-  assert(command(chunkCommand(old, 193, 32)) == "Cloud room chunk saved received=9296");
+  assert(command(chunkCommand(old, 193, 32)) == "Cloud room chunk buffered received=9296");
   assert(command("config commit " + std::string(LegacyDigest, 16)) == "Cloud room settings saved; restart to apply");
   assert(savedFile().size() == 9296 && command("config hash") == LegacyDigest);
   // count 0 uploads as version 2.

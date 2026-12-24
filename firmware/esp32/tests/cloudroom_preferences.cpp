@@ -11,7 +11,8 @@
 #include <map>
 #include <string>
 
-unsigned long millis() { return 0; }
+static unsigned long nowMs;
+unsigned long millis() { return nowMs; }
 void delay(unsigned long) {}
 namespace {
 std::map<std::string, std::vector<uint8_t>> records;
@@ -55,7 +56,7 @@ void upload(const onchip::CloudRoomSettings &settings) {
     const size_t count = std::min(size_t(48), sizeof(settings) - offset);
     const std::string text = "config chunk " + identifier + " " + std::to_string(offset / 48) +
         " " + hex(bytes + offset, count);
-    const std::string response = "Cloud room chunk saved received=" + std::to_string(offset + count);
+    const std::string response = "Cloud room chunk buffered received=" + std::to_string(offset + count);
     assert(command(text) == response);
     assert(command(text) == response);
     assert(command("config begin " + hex(settings.digest, 32)) ==
@@ -193,7 +194,12 @@ int main(int argc, char **argv) {
   assert(command("config hash") == hex(settings.digest, 32));
   assert(commit(settings) == "Cloud room settings saved; restart to apply");
   upload(settings);
-  filesystem_test::files["/cloudroom.stage"][0] ^= 1;
+  assert(!filesystem_test::files.count("/cloudroom.stage"));
+  nowMs += 120000;
+  assert(!onchip::cloudRoomUploadStaged() && psram_test::allocations.empty());
+  auto corrupted = settings;
+  corrupted.magic[0] ^= 1;
+  upload(corrupted);
   assert(commit(settings).find("invalid") != std::string::npos);
   assert(command("config hash") == hex(settings.digest, 32));
   assert(command("config abort").find("discarded") != std::string::npos);

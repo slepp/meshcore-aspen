@@ -51,7 +51,7 @@ const server=http.createServer(async(req,res)=>{
   }
   if(timeout){res.writeHead(504);res.end('Host owner timeout; outcome unknown');return;}
   if(text==='source api'){res.end('API named-commands-v1 lua=5.5.1 commands=8');return;}
-  if(text==='source status'){res.end(`gen=${gen} active=0 prev=3 size=${source.length} upload=none next=0/0; source durably saved and active`);return;}
+  if(text==='source status'){res.end(`gen=${gen} active=0 prev=3 size=${source.length} upload=none next=0/0 state=active; source durably saved and active`);return;}
   if(text==='source hash'){
     if(failedHash){res.writeHead(409);res.end('Error: durable hash unavailable');return;}
     res.end(`SHA256 ${hash(source)} gen=${gen}`);return;
@@ -62,7 +62,8 @@ const server=http.createServer(async(req,res)=>{
     res.end(`ACK ${upload.id} next=${upload.next}`);return;
   }
   if(text.startsWith('source chunk ')){
-    Buffer.from(words[4],'hex').copy(upload.bytes,+words[3]*48);upload.next++;res.end(`ACK ${upload.id} next=${upload.next}`);return;
+    Buffer.from(words[4],'hex').copy(upload.bytes,+words[3]*48);upload.next++;
+    res.end('ACK '+upload.id+' next='+upload.next+(upload.next*48<upload.size?' buffered':''));return;
   }
   if(text.startsWith('source commit ')){
     assert.equal(hash(upload.bytes),upload.hash);source=upload.bytes;gen++;upload=null;res.end('Accepted verification');return;

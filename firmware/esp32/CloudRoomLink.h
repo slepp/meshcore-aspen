@@ -59,7 +59,7 @@ void cloudRoomLinkLoop();
 // An alias sent its one-time advert; the dispatch task clears the saved flag.
 void cloudRoomLinkAdvertised(unsigned runningAlias);
 // " link=idle room=local node=ab12cd34" appended to `cloudroom status`.
-void cloudRoomLinkStatus(char *out, size_t capacity);
+void cloudRoomLinkStatus(char *out, size_t capacity, const uint8_t *managementKey);
 // Default and test hooks.
 unsigned cloudRoomLinkFailures();
 void cloudRoomLinkResetForTest();

@@ -43,8 +43,8 @@ struct Store final : PacketProgramStore {
   PacketProgramRecord records[2];
   std::vector<uint8_t> files[2][4];
   std::mutex lock;
-  bool saveFails = false, saveUncertain = false, copyFails = false, readFails = false;
-  unsigned reports = 0;
+  bool saveFails = false, saveUncertain = false, writeFails = false, readFails = false;
+  unsigned reports = 0, writes = 0;
   bool journal(uint8_t slot, PacketProgramRecord &r, bool write) override {
     if (write) {
       if (saveUncertain) { records[slot] = r; return false; }
@@ -62,15 +62,20 @@ struct Store final : PacketProgramStore {
   bool length(uint8_t slot, uint8_t file, size_t &size) override {
     std::lock_guard<std::mutex> guard(lock); size = files[slot][file].size(); return true;
   }
-  bool truncate(uint8_t slot, uint8_t file) override {
+  bool writeBlock(uint8_t slot, uint8_t file, size_t offset, const uint8_t *bytes, size_t size) override {
+    if (gate.load()) {
+      waiting = true;
+      while (gate.load()) std::this_thread::yield();
+      waiting = false;
+    }
     std::lock_guard<std::mutex> guard(lock);
-    if (copyFails && file != PacketProgramUpload) return false;
-    files[slot][file].clear(); return true;
-  }
-  bool append(uint8_t slot, uint8_t file, const uint8_t *bytes, size_t size) override {
-    std::lock_guard<std::mutex> guard(lock);
-    if (copyFails && file != PacketProgramUpload) return false;
-    auto &output = files[slot][file]; output.insert(output.end(), bytes, bytes + size); return true;
+    if (writeFails) return false;
+    ++writes;
+    auto &output = files[slot][file];
+    assert(offset <= output.size());
+    output.resize(offset);
+    output.insert(output.end(), bytes, bytes + size);
+    return true;
   }
   void digest(const uint8_t *bytes, size_t size, uint8_t out[32]) override { SHA256(bytes, size, out); }
   void report(uint8_t, const char *) override { ++reports; }
@@ -117,7 +122,8 @@ struct Harness {
       const size_t size = source.size() - offset < 48 ? source.size() - offset : 48;
       const auto text = prefix + " chunk " + id + " " + std::to_string(offset / 48) + " " +
           hex(reinterpret_cast<const uint8_t *>(source.data()) + offset, size);
-      const auto expected = "Packet chunk saved received=" + std::to_string(offset + size);
+      const auto expected = std::string(offset + size == source.size() || (offset + size) % TransferBytes == 0
+          ? "Packet chunk saved received=" : "Packet chunk buffered received=") + std::to_string(offset + size);
       assert(command(text) == expected);
       assert(command(text) == expected);
     }
@@ -146,6 +152,7 @@ static void install_restart_and_rollback() {
     assert(h.command("0 budget 256 100 100 0").rfind("Error:", 0) == 0);
     assert(h.command("0 budget 255 10000 2000 5") == "Packet execution budget saved and applied");
     h.install(0, std::string(100, 'A'));
+    assert(store.writes == 1);
     assert(!h.pipeline.enabled(0) && h.run() == 1);
     hashA = h.command("0 hash");
     assert(h.command("0 enable on") == "saved program enabled" && h.run() == 'A');
@@ -156,7 +163,9 @@ static void install_restart_and_rollback() {
     assert(h.command("0 rollback") == "Packet rollback accepted; inspect status then hash"); h.settle();
     assert(h.command("0 hash") == hashA && h.run() == 'A');
     assert(h.command("0 stats").find("caps=5") != std::string::npos);
-    h.install(1, "C"); assert(h.command("1 enable on") == "saved program enabled");
+    h.install(1, std::string(TransferBytes + 49, 'C'));
+    assert(store.writes == 4);
+    assert(h.command("1 enable on") == "saved program enabled");
     assert(h.run() == 'C');
     assert(h.command("1 enable off") == "saved program disabled");
   }
@@ -176,8 +185,8 @@ static void isolated_load_and_failures() {
   Store store; Harness h(store);
   h.install(0, "A"); h.command("0 enable on");
   const auto original = h.command("0 hash");
-  gate = true;
   const auto id = h.stage(0, "G");
+  gate = true;
   h.command("0 commit " + id);
   for (unsigned i = 0; i < 1000 && !waiting; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   assert(waiting && h.run() == 'A');
@@ -238,24 +247,58 @@ static void fault_and_journal_recovery() {
     assert(h.command("0 enable on") == "saved program enabled" && h.run() == 'A');
   }
 }
-static void bad_upload_and_durable_copy() {
+static void bad_upload_and_slot_write() {
   Store store; Harness h(store);
   h.install(0, "A");
   const auto retained = h.command("0 hash");
   auto id = h.stage(0, "B");
   {
     std::lock_guard<std::mutex> lock(store.lock);
-    store.files[0][PacketProgramUpload][0] = 'D';
+    store.files[0][1][0] = 'D';
   }
   h.command("0 commit " + id); h.settle();
   assert(h.command("0 hash") == retained && h.command("0 status").find("SHA256 differs") != std::string::npos);
   assert(h.command("0 cancel " + id) == "Packet upload cancelled");
-  store.copyFails = true; h.install(0, "B");
-  assert(h.command("0 hash") == retained && h.command("0 status").find("durable source write failed") != std::string::npos);
-  store.copyFails = false; h.command("0 cancel " + h.stage(1, "C"));
+  store.writeFails = true;
+  const auto digest = h.command("0 hash");
+  uint8_t hash[32]; store.digest(reinterpret_cast<const uint8_t *>("B"), 1, hash);
+  h.command("0 begin " + id + " lua 1 " + hex(hash, 32));
+  assert(h.command("0 chunk " + id + " 0 42").find("packet block write") != std::string::npos);
+  assert(h.command("0 hash") == digest);
+  store.writeFails = false;
+  assert(h.command("0 chunk " + id + " 0 42") == "Packet chunk saved received=1");
   auto wrong = h.command("0 chunk 0000000000000000 0 42");
   assert(wrong.rfind("Error:", 0) == 0);
   assert(h.command("0 budget 1 42949672960 100 0").rfind("Error:", 0) == 0);
+}
+static void asynchronous_block() {
+  Store store; Harness h(store);
+  h.install(0, "A"); h.command("0 enable on");
+  uint8_t hash[32]; store.digest(reinterpret_cast<const uint8_t *>("B"), 1, hash);
+  const auto id = hex(hash, 8);
+  const auto chunk = "0 chunk " + id + " 0 42";
+  h.command("0 begin " + id + " lua 1 " + hex(hash, 32));
+  uint32_t ticket = 0;
+  char reply[163]{};
+  for (bool fail : {true, false}) {
+    store.writeFails = fail;
+    gate = true;
+    h.programs.command(chunk.c_str(), reply, sizeof(reply), &ticket);
+    assert(ticket && !reply[0]);
+    for (int i = 0; i < 1000 && !waiting; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(waiting);
+    h.programs.service();
+    assert(h.run() == 'A' && !h.programs.pollBlock(ticket, reply, sizeof(reply)));
+    assert(h.command("0 cancel " + id).find("busy") != std::string::npos);
+    gate = false;
+    h.settle();
+    assert(h.programs.pollBlock(ticket, reply, sizeof(reply)));
+    if (fail) assert(strstr(reply, "Error: packet block"));
+    else assert(!strcmp(reply, "Packet chunk saved received=1"));
+  }
+  assert(h.run() == 'A');
+  h.command("0 commit " + id); h.settle();
+  assert(h.run() == 'B');
 }
 static void boot_source_corruption() {
   Store store;
@@ -317,7 +360,8 @@ int main(int argc, char **argv) {
   install_restart_and_rollback();
   isolated_load_and_failures();
   fault_and_journal_recovery();
-  bad_upload_and_durable_copy();
+  bad_upload_and_slot_write();
+  asynchronous_block();
   boot_source_corruption();
   assert(alive == 0);
 #if MESHCORE_ONCHIP_BOT

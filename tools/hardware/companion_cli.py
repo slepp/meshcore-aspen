@@ -384,7 +384,7 @@ def main():
                 "messages": messages, "status_tag": initial_tag,
                 "scope": "Unmodified meshcli -> stock USB companion -> LoRa -> beta mast"}
     (DIRECTORY / "results.json").write_text(json.dumps(evidence, indent=2) + "\n")
-    print(f"PASS stock MeshCore 1.19.0 owner OTA: both logins, controls, {total} durable source chunks, Lua reply and rollback")
+    print(f"PASS stock MeshCore 1.19.0 owner OTA: both logins, controls, {total} source chunks, Lua reply and rollback")
     if args.local_relay:
         state = status(inventory_value("mast_host"))
         relay = next(role["public_key"] for role in state["roles"] if role["role"] == "repeater" and role["ready"])

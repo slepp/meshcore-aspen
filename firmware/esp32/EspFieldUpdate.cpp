@@ -4,6 +4,7 @@
 #include "EspUpdate.h"
 #include "Config.h"
 #ifndef MESHCORE_ESP_UPDATE_TEST
+#include "Runtime.h"
 #include <Arduino.h>
 #include <Identity.h>
 #include <esp_heap_caps.h>
@@ -118,10 +119,10 @@ void loadRollback() {
 const char imageTarget[] = "meshcore-esp-target-v1:" ONCHIP_UPDATE_TARGET ":";
 // Scratch for application hashing and upload chunks. It is allocated for the
 // duration of one operation instead of reserving 4 KiB of internal RAM.
-constexpr size_t TransferBytes = 4096;
+constexpr size_t OtaBlockBytes = 4096;
 struct TransferBuffer {
   uint8_t *data = static_cast<uint8_t *>(
-      heap_caps_malloc(TransferBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+      heap_caps_malloc(OtaBlockBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
   TransferBuffer() = default;
   TransferBuffer(const TransferBuffer &) = delete;
   TransferBuffer &operator=(const TransferBuffer &) = delete;
@@ -157,7 +158,7 @@ void cacheRunningDigest() {
   bool ok = !mbedtls_sha256_starts_ret(&hash, 0);
   for (size_t offset = 0; ok && offset < metadata.image_len;) {
     const size_t remaining = metadata.image_len - offset;
-    const size_t size = remaining < TransferBytes ? remaining : TransferBytes;
+    const size_t size = remaining < OtaBlockBytes ? remaining : OtaBlockBytes;
     ok = esp_partition_read(partition, offset, buffer.data, size) == ESP_OK &&
          !mbedtls_sha256_update_ret(&hash, buffer.data, size);
     offset += size;
@@ -403,17 +404,21 @@ esp_err_t uploadEspUpdate(httpd_req_t *request) {
   // The HTTP worker has an 8 KiB stack shared with Ed25519 verification.
   const uint32_t started = millis();
   uint32_t lastData = started;
+  size_t filled = 0;
   while (update.received() < update.size()) {
     if (uint32_t(millis() - started) > 180000 || uint32_t(millis() - lastData) > 10000) {
       update.fail("Application transfer timed out"); break;
     }
     const size_t remaining = update.size() - update.received();
-    const int got = httpd_req_recv(request, reinterpret_cast<char *>(buffer.data),
-                                 remaining < TransferBytes ? remaining : TransferBytes);
+    const size_t target = remaining < OtaBlockBytes ? remaining : OtaBlockBytes;
+    const int got = httpd_req_recv(request, reinterpret_cast<char *>(buffer.data + filled), target - filled);
     if (got == HTTPD_SOCK_ERR_TIMEOUT) { delay(1); continue; }
     if (got <= 0) { update.fail("Application transfer incomplete"); break; }
     lastData = millis();
-    if (!update.write(buffer.data, got)) break;
+    filled += got;
+    if (filled < target) continue;
+    if (!update.write(buffer.data, filled)) break;
+    filled = 0;
     delay(1);
   }
   if (update.state() == EspUpdate::Receiving) update.finish();
@@ -448,13 +453,23 @@ void serviceEspUpdate(bool rolesReady, bool wifiReady, bool wifiEnabled) {
   const uint32_t requested = flushRequested.load();
   if (requested != flushCompleted.load()) {
     const auto flush = flushRuntime.load();
+    if (flush && !runtimeFlushReady()) return;
     flushResult = !flush || flush(); flushCompleted = requested;
   }
   const bool provisioned = publicProvisioningReady();
   rolesReady = rolesReady && provisioned;
-  esp_ota_img_states_t state;
-  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
-      state == ESP_OTA_IMG_PENDING_VERIFY) rollbackObserved = true;
+  // The bootloader selects this state before dispatch starts. Avoid reading
+  // OTA metadata in every loop while waiting for network or role health.
+  static bool stateKnown = false, attempted = false;
+  static uint32_t lastAttempt = 0;
+  if (!healthy && !rollbackObserved && !stateKnown &&
+      (!attempted || uint32_t(millis() - lastAttempt) >= 1000)) {
+    attempted = true;
+    lastAttempt = millis();
+    esp_ota_img_states_t state;
+    stateKnown = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK;
+    if (stateKnown && state == ESP_OTA_IMG_PENDING_VERIFY) rollbackObserved = true;
+  }
   // AP/NTP outages do not cause reset loops. Confirmation waits for a useful
   // network service, unless station joining was deliberately disabled. With
   // ready roles and no WiFi, the image is confirmed after ten minutes so a
@@ -490,6 +505,8 @@ void serviceEspUpdate(bool rolesReady, bool wifiReady, bool wifiEnabled) {
       if (esp_ota_mark_app_invalid_rollback_and_reboot() != ESP_OK) rollbackRecord.magic = 0;
       rollbackRequested = false; rebootRequested = false; rebootAt = 0;
       recovery = "Application rollback failed; use retained USB recovery";
+    } else if (flushRuntime.load() && !runtimeFlushReady()) {
+      return;
     } else if (const auto flush = flushRuntime.load(); !acceptFlush(!flush || flush())) {
       rebootRequested = false; rebootAt = 0;
       recovery = "Native state flush failed; application reboot cancelled; inspect native role storage and bot contacts";

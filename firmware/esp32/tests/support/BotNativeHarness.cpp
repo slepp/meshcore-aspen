@@ -126,6 +126,7 @@ bool BotNativeHarness::waitSourceResult(onchip::BotWorker::Result &result, unsig
 void BotNativeHarness::start() {
   assert(bot.begin(mux));
   step();
+  for (unsigned i = 0; i < 1000 && !bot.sourceReady(); ++i) step(1);
   RadioDashboard::RoleStatus status;
   bot.dashboardStatus(status);
   assert(status.ready && !strcmp(status.role, "command-bot"));

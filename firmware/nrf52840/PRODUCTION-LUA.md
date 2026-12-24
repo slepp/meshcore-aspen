@@ -186,7 +186,8 @@ There is no Pine-specific language or package format.
 1. Send `source api package` and `source status`.
 2. Send `source begin ID16 SIZE SHA256`.
 3. Send `source chunk ID16 INDEX HEX` for each sequential chunk of at most
-   48 source bytes. Wait for its durable `ACK ID16 next=N`.
+   48 source bytes. `ACK ID16 next=N buffered` counts RAM bytes. A plain
+   `ACK ID16 next=N` confirms a verified block or the final remainder.
 4. Send `source commit ID16`; poll `source status` until the live outcome is
    terminal, then check `source hash`.
 5. Read `source read INDEX` chunks and verify the complete source hash.

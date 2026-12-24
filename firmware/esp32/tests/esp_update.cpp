@@ -147,7 +147,11 @@ int main(int argc, char **argv) {
     onchip::setEspUpdateFlush([] { ++*flushCount; return false; });
     httpd_req_t normal; onchip::rebootEspUpdate(&normal);
     onchip::serviceEspUpdate(true, true, true);
+    onchip::checkpointReady = false;
     testMillis += 1500; onchip::serviceEspUpdate(true, true, true);
+    assert(!flushes && !ESP.restarts && !switches);
+    onchip::checkpointReady = true;
+    onchip::serviceEspUpdate(true, true, true);
     assert(flushes == 1 && !ESP.restarts && switches == 0); // Cancelled reboot leaves the running slot selected.
     ticket = onchip::reserveEspForceRestart(error);
     assert(ticket && !onchip::acknowledgeEspForceRestart(ticket, false) && onchip::espUpdateBusy());
@@ -261,6 +265,7 @@ int main(int argc, char **argv) {
   assert(status.response.find("\"sha256\":\"" + r.headers.at("X-Mast-SHA256") + "\"") != std::string::npos);
   assert(status.response.find("\"running_sha256\":\"" + r.headers.at("X-Mast-SHA256") + "\"") == std::string::npos);
   if (!unsupported) bootState = ESP_OTA_IMG_PENDING_VERIFY;
+  const auto priorReads = bootReads;
   onchip::serviceEspUpdate(false, true, true); assert(confirms == 0);
   onchip::serviceEspUpdate(true, false, true); testMillis += 360000;
   onchip::serviceEspUpdate(true, false, true); assert(confirms == 0 && ESP.restarts == 0);
@@ -273,6 +278,7 @@ int main(int argc, char **argv) {
   onchip::serviceEspUpdate(true, true, true); assert(confirms == 0);
   testMillis += 1;
   onchip::serviceEspUpdate(true, true, true); assert(confirms == unsigned(!unsupported));
+  assert(bootReads == priorReads + 1);
   onchip::statusEspUpdate(&status);
   assert(status.response.find(unsupported ? "\"rollback_supported\":false" : "\"rollback_supported\":true") != std::string::npos);
   httpd_req_t reboot; reboot.failSend = true;

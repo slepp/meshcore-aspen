@@ -1,21 +1,18 @@
-# Frozen host contract: mast-beta-v1
+# Management protocol and bulk transfers
 
-This names the implemented beta contract; it does **not** add a wire-version
-field or discovery endpoint. Incompatible changes require a new contract.
-The adversarial-review corrections below preserve native packet formats,
-signed vectors and the source envelope. Existing beta build profiles must
-explicitly provide `ONCHIP_MAST_PASSWORD`: role passwords no longer implicitly
-grant mast ownership.
-Target: XIAO ESP32-S3R8/Wio SX1262, existing persistent **management** identity,
-independent of repeater/room/companion/bot selection. One handler program,
-not a plugin SDK or an optional network RPC protocol.
+Use the current admin client for source uploads. After login it checks
+`bulk api` and falls back to numbered chunks on older firmware. The native
+`mast-beta-v1` packet envelope stays the same. Clients for the new firmware
+must distinguish buffered and saved progress and read the activation state.
+See [bulk transfers](#bulk-transfers) for the block format and retries.
 
-The transport/source envelope below remains `mast-beta-v1`. The new
-**`named-commands-v1` source API** is a separate, incompatible replacement for
-the old anonymous Lua handler ABI: `source api` identifies it explicitly.
+Management has its own identity, independent of the repeater, room,
+companion and bot roles. Set `ONCHIP_MAST_PASSWORD` explicitly in beta
+build profiles. Role passwords do not grant management access.
+
+Use `source api` to check for the `named-commands-v1` Lua handler API.
 See [BOT_RUNTIME.md](../runtime/BOT_RUNTIME.md#restricted-handler-api) for named exports,
-argument schemas, reserved diagnostics and migration. Existing source clients
-retain chunk/hash/rollback framing but must upload the matching source API.
+argument schemas, reserved diagnostics and migration.
 
 ## Public users versus owners
 
@@ -27,13 +24,10 @@ need no firmware/client modification, package installation, mast-admin login,
 CLI correlation tag or knowledge of the source-transfer extension. A room's
 normal access policy is separate from mast ownership.
 
-Owners may use private management commands and deployment tooling. The source
-chunk/receipt grammar below is encrypted application text inside existing
-MeshCore `TXT_MSG` packets, not a new public packet type, routing header or
-`MULTIPART` protocol. Unmodified community repeaters must be able to relay
-login, commands and replies using native flood/direct routes without parsing
-or implementing the private commands. Do not require public peers or transit
-repeaters to participate in upload authentication, reassembly or activation.
+Management uses encrypted MeshCore `TXT_MSG` packets for commands and
+receipts and encrypted `REQ` packets for packed upload data. Repeaters
+forward these packets using ordinary flood or direct routes. Only the
+management endpoint authenticates, reassembles and activates uploads.
 
 Acceptance separates these concerns: an unrelated disposable stock identity
 exercises public bot messaging without any admin login; an owner identity
@@ -55,9 +49,9 @@ not a parallel encryption/framing implementation.
 | RF binary reads | Native `REQ`: timestamp:u32le, type:u8, native padding; type 1=status, 3=telemetry, 7=owner information. Type 7 returns the echoed timestamp followed by `firmware_version\nmanagement_name\nowner_text`, without a required NUL. Long owner text is shortened to fit cipher padding and the return path; `get owner.info` reads all 119 bytes. Other role-specific requests remain unsupported |
 | Public owner lookup | Native direct `ANON_REQ`: timestamp:u32le, type=2, encoded return path and native padding. Reply is timestamp echo:u32le, server clock:u32le, `management_name\nowner_text`; returned directly along the supplied path. No login or replay slot is required. Four valid queries per three-minute window; owner text is public |
 | RF correlation | Send `hhhhhhhhhhhhhhhh|COMMAND` with a unique 16-lowercase-hex tag. Reply echoes that prefix; strip it before parsing. Existing two-hex tags and untagged CLI also work |
-| RF limits/session | Text maximum 162 bytes **including tag**: 145 command bytes with the recommended tag. Four ordinary full principals plus a reserved compiled-owner record/session have durable timestamp high-water marks. Persist strictly increasing u32 timestamps across distinct requests and restarts; exact authenticated retries reuse their cached result. Sessions expire after 15 minutes idle and are lost on reboot. Successful login is limited to once/second per principal; invalid credentials do not consume that gate |
+| RF limits/session | Text maximum 162 bytes **including tag**: 145 command bytes with the recommended tag. Aspen stores durable timestamp limits for ten ordinary principals and the compiled owner. Persist strictly increasing u32 timestamps across distinct requests and restarts; exact authenticated retries reuse their cached result. Sessions expire after 15 minutes idle and are lost on reboot. Successful login is limited to once/second per principal; invalid credentials do not consume that gate |
 | Web login | `POST /admin/login`, raw password body, no newline or JSON. Success: HTTP 200, body is 32 lowercase hex characters. A wrong password is answered with 403 after a fixed 300 ms wait; there is no lockout |
-| Web command | `POST /admin/command`, header `X-Mast-Session: TOKEN`, raw printable ASCII command body, 1..162 bytes. Success transport response: HTTP 200, raw command-result text, maximum 162 bytes; no RF tag |
+| Web command | `POST /admin/command`, header `X-Mast-Session: TOKEN`, raw printable ASCII command body, 1..162 bytes except for [bulk transfers](#bulk-transfers). Success transport response: HTTP 200, raw command-result text, maximum 162 bytes; no RF tag |
 | Web logout | `POST /admin/logout` with the same header; empty body allowed. Success body `Logged out` |
 | Web session/errors | Two explicitly occupied sessions, fixed ten-minute elapsed lifetime, reboot invalidates them. Host must be the configured hostname, its `.local` name, the current WiFi IP or `ONCHIP_MAST_WEB_HOST`, on the configured HTTP port. Origin, if supplied, must equal `http://Host` or `https://Host`. HTTP 400=bad body, 403=auth/origin/host, 429=capacity/rate/busy, 503=administration unavailable, 504=outcome unknown. Command-level errors can still arrive with HTTP 200 |
 
@@ -210,15 +204,15 @@ The raw-KISS reference completes the native reciprocal PATH exchange after
 flood login. It can retransmit a command twice within its bounded deadline,
 changing only native attempt bits while retaining timestamp, text and
 correlation tag. This avoids relay packet dedup without repeating an admitted
-backend action. Login loss still requires a fresh login; timeout never means
-success. Stock companions already own their native route handling.
+backend action. On a fixed route, the client can retry a lost management login once
+with a fresh timestamp. Stock companions already own their native route handling.
 
 | Command | Stable result/meaning |
 | --- | --- |
 | `source begin ID SIZE HASH` | `ACK ID next=N`; resume only an identical ID/size/hash manifest; another upload requires explicit cancel |
-| `source chunk ID INDEX HEX` | `ACK ID next=N`; zero-based sequential index, exactly 48 decoded bytes except the final remainder; at most `ceil(L/48)` chunks |
+| `source chunk ID INDEX HEX` | `ACK ID next=N [buffered]`; zero-based sequential index, exactly 48 decoded bytes except the final remainder; at most `ceil(L/48)` chunks |
 | `source commit ID` | `Accepted verification; source status reports durable activation outcome` |
-| `source status` | `gen=G active=A prev=P size=S upload=ID_OR_none next=N/T; OUTCOME` |
+| `source status` | `gen=G active=A prev=P size=S upload=ID_OR_none next=N/T state=STATE; OUTCOME` |
 | `source hash` | `SHA256 HASH gen=G` for the durable selected source; not proof of live activation |
 | `source read INDEX` | `DATA HEX`, up to 48 source bytes, or `EOF`; legal indexes 0..`ceil(L/48)-1` |
 | `source help TEXT`, `source help -` | Save/change or clear help, at most 96 printable ASCII bytes |
@@ -227,35 +221,121 @@ success. Stock companions already own their native route handling.
 | `source cancel` | Cancel the upload, preserving active source |
 | `source retry` | Retry loading the durable selection without changing its generation/hash; also retries exhausted bundled VM initialization |
 
-ACK means chunk flush/readback **and** durable progress commit completed.
-Identical duplicate chunks ACK without rewriting; conflicting duplicates and
-gaps error. After a timeout/reboot, reauthenticate and repeat `begin` with the
-same manifest, then continue at `next`. Retrying the same numbered chunk with
-a fresh RF timestamp is safe. Do not blindly replay other mutations.
+A reply ending in `buffered` counts cells in RAM. A plain `ACK` reports the
+next cell after the last verified write and journal commit. Both `begin` and
+`status` report only that saved position. Repeat the same manifest after a
+timeout or restart and send from that position. The receiver accepts identical
+duplicates and rejects gaps or conflicting bytes. A partial block expires after
+120 idle seconds. Upgrading from the separate upload-file format keeps both
+program selections and starts any unfinished upload over.
 
 Source `G` is independent durable u32, advancing on activation/help changes.
 Slots 0/1/2 are private durable slots; 3 means bundled. Do not expose paths
 or assume a particular slot for the next install. Explicit corrupt-journal
 recovery through `remove` resets its unusable generation to 1.
 
-After commit/rollback/remove, poll status. Terminal live success contains
-`source durably saved and active`; terminal disabled-bot success contains
-`source saved; bot disabled; loads on next enabled boot`. `Error:` anywhere
-in the status **OUTCOME** means failure; other outcomes are pending/diagnostic
-prose, possibly truncated. Then require `source hash` to match the intended
-content. Hash alone cannot distinguish saved selection from live success.
-Transient live-load failures retain the prior already-initialized program,
-reopen public command admission and perform at most three delayed retries.
-The outcome remains explicitly erroneous until activation succeeds; after
-exhaustion use `source retry`, rollback or removal. Retained live code may
-therefore differ from the durable hash during recovery.
-Normal bundled idle status has outcome `bundled source`.
+Poll `source status` after commit, rollback or removal. While `state=pending`,
+keep polling even if the detail reports a live-load error. Aspen retries after
+one, two and three seconds. `active` means the program is running. `saved`
+means the disabled bot will load it on its next enabled boot. Confirm the
+selected hash and generation. On `failed`, read the error and `source hash`
+before choosing `source retry`, rollback or removal. A failed live load can
+leave the prior program running with a different selection saved for restart.
 
 For download, read declared `size` and exactly `ceil(size/48)` chunks; verify
 length, full hash and unchanged generation/hash before and after reading.
 Do not request an index past `ceil(L/48)-1` to find EOF at the maximum size.
 Help is raw content and can itself start with `Error:`; do not treat it as a
 machine-readable deployment result.
+
+## Bulk transfers
+
+After login, encrypted Management RF answers `bulk api` with
+`Bulk v2 cells=64 bytes=3072 timeout=120 pack=3 lz4=1 reserve=512`.
+Earlier v2 radios accept raw packed cells. Use only advertised options.
+The same query returns `Bulk v1 cells=64 bytes=3072 timeout=120`
+on the web. Older RF endpoints advertising v1 take `part HASH16 I HEX`
+as untagged encrypted CLI text, one cell at a time. Without a supported
+bulk capability, use numbered `chunk` commands.
+
+Run the destination's normal `begin` before sending blocks. Each block starts
+on a 48-byte cell boundary. `BASE` is the zero-based cell index in the upload,
+`SIZE` is 1 through 3072 decoded bytes and `HASH` is the lowercase SHA-256
+of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
+`packet1`, `data` or, over encrypted Management RF only, `room` as `KIND`.
+
+* With `reserve=512`, a radio client can send the tagged command
+  `bulk reserve` at timestamp T. Before transmission, persist T + 512
+  as the clock value for the next connection. Aspen saves the same upper
+  bound before replying `Reserved 512`. Only the current login can use
+  T + 1 through T + 512. Commands consume increasing timestamps in RAM.
+  Parts may arrive out of order above the last consumed timestamp.
+  After a lost reply, disconnect or restart, log in above the saved bound.
+  Outside a reservation, Aspen persists each command timestamp.
+* On the web, POST `bulk KIND ID BASE SIZE HASH HEX` to `/admin/command`
+  with the session header. Only this command accepts the larger body, up to
+  6271 ASCII bytes. Send a full 3072 bytes except at the end of the file.
+* On RF v2, send native encrypted `REQ` packets with plaintext
+  `timestamp:u32le | 0xb1 | SHA256[0:8] | I:u8 | N:u8 | data[N]` and
+  native zero padding. Use a fresh timestamp per packet. The digest prefix
+  is eight raw bytes of the window hash. `I` is the first cell relative to
+  this window (0 through 63). `N` is 1 through 144 bytes covering up to
+  three consecutive cells. Only the final cell may contain fewer than
+  48 bytes. Never extend a packet past cell 63.
+* Send `bulk KIND ID BASE SIZE HASH` as a tagged CLI command after the
+  window. Each login has one window. Parts may arrive in any order and
+  have no individual reply or flash effect. The block command advances
+  the session's replay cursor and submits verified bytes to the destination.
+  Direct transfers use up to eight data packets per window. Routed transfers
+  can fill a 64-cell block. The client listens for up to two nearby forwards
+  per packet. It starts with the quicker of the capability and reservation
+  round trips when both are available. After four matching forwards it uses
+  the 75th percentile of the last eight observed delays, multiplied by 1.5
+  plus 50 ms, with a minimum of 350 ms and a maximum of four seconds.
+  A missed forward contributes no timing sample. Only the receiver’s bitmap
+  determines which cells to resend.
+* On a repeated route the uploader pauses after each packet when the upper
+  median of the last eight matching forward delays reaches 250 ms. Below
+  that threshold it can send pairs, with a longer pause after the second
+  packet. The client varies the pause with relay delays and adds jitter
+  to avoid synchronizing with periodic traffic. On slower routes it leaves
+  a shorter gap after the first forward timeout. Consecutive misses add
+  backoff. If the gateway reports other KISS data during the gap, the client
+  allows 180–800 ms for a reply. The pause ends after at most two seconds,
+  even on a busy channel. Modem status frames do not extend it.
+* During repair the uploader yields after each packet. A bitmap missing
+  at least half the window, a full resend or an unresolved receipt timeout
+  limits the next window to 32 cells. One clean window restores the 64-cell
+  limit. The current window keeps its original base, length and digest
+  through all repairs. A smaller window can end with a buffered receipt
+  inside a 3,072-byte flash block.
+* With `lz4=1`, a Lua or Wasm window can use
+  `bulk KIND ID BASE SIZE HASH lz4=RAW`. Send one independent LZ4 block
+  without a frame header, size prefix or dictionary. Here `SIZE` counts
+  compressed bytes and `RAW` counts original bytes, with
+  `1 <= SIZE < RAW <= 3072`. Cell numbers within this window and missing
+  bits refer to compressed bytes. `BASE`, `HASH`, its eight-byte prefix,
+  the saved cursor and `next` always refer to the original bytes. The
+  receiver checks the output length and hash before accepting any of it.
+  A source window must fit within one storage block and end on a 48-byte
+  boundary or at EOF. Raw and compressed windows can alternate.
+* `MISS HASH16 MASK` requests missing or wrong-length cells. `HASH16` is
+  the first 16 hex digits of the window hash. Bit zero of the 16-digit hex
+  mask requests cell zero. Pack adjacent requested cells together, use
+  fresh timestamps and repeat the block request. `RESEND HASH16` requests
+  the whole window after a decoding error or digest mismatch. Incomplete
+  windows expire after 120 seconds without a part. A new login starts empty.
+* Success returns the destination's last chunk reply. Only whole storage
+  blocks and the final remainder reach flash. If a source block reply times
+  out, the CLI checks the upload ID, total cells and durable next cell before
+  sending more parts. It stops after five exchanges without a smaller missing
+  count or ten exchanges in total. Resume from `begin` if the client disconnects.
+  Cloud-room settings and bot data stay in memory until their own validation
+  and publication steps. A reset drops these uploads and packet upload
+  progress. Source uploads resume from the journal.
+
+Finish with the normal destination command and verify its result. Never
+replay an uncertain publication, restore or reboot as a block retry.
 
 ## Reuse and uncertainty
 

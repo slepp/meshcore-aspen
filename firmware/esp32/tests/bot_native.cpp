@@ -602,6 +602,9 @@ static void command_mesh_experience() {
   f.learn(caller); f.learn(destination); f.learn(outsider);
   assert(f.command(caller, "!plugins").find("Commands: " + std::to_string(BotBuiltinCommandLimit) + " bundled") == 0);
   const auto observed = f.command(caller, "!neighbors");
+  char latest[9];
+  for (unsigned i = 0; i < 4; ++i) snprintf(latest + i * 2, 3, "%02x", outsider.self_id.pub_key[i]);
+  assert(observed.find(latest) != std::string::npos);
   assert(observed.find("Seen 1/3") == 0 && observed.find("heard 0 hops; route unknown") != std::string::npos &&
          observed.find("RSSI") != std::string::npos && observed.find("!neighbors 2") != std::string::npos);
   assert(f.command(caller, "!neighbors 3").find("Seen 3/3") == 0);
@@ -1384,7 +1387,7 @@ static void spiffs_source_loading() {
     BotWorker::Result result;
     assert(f.bot.pollSourceResult(result) &&
            result.operation == BotWorker::Operation::StageFile && result.ok == success);
-    assert(filesystem_test::largestRead <= 256 &&
+    assert(filesystem_test::largestRead <= BotSourceReadBytes &&
            filesystem_test::bytesRead <= BotSourceStageLimit + 1);
     if (error) assert(strstr(result.error, error));
     return result;
@@ -1441,11 +1444,20 @@ static void spiffs_source_loading() {
   auto full = source;
   full.resize(BotSourceStageLimit, ' ');
   write(full);
-  stage(full.size(), true);
-  // 256-byte reads, then one probe for growth.
+  // A progressing full-slot read may take longer than one stalled read.
+  filesystem_test::readDelayMs = 20;
+  const auto progressing = stage(full.size(), true);
+  filesystem_test::readDelayMs = 0;
+  assert(progressing.sourceReadMs > BotSourceReadBudgetMs);
+  // One final byte probe catches growth during validation.
   assert(filesystem_test::bytesRead == BotSourceStageLimit &&
-         filesystem_test::readCalls == BotSourceStageLimit / 256 + 1);
+         filesystem_test::readCalls == (BotSourceStageLimit + BotSourceReadBytes - 1) / BotSourceReadBytes + 1);
   activate(true);
+  filesystem_test::readDelayMs = 100;
+  const auto slow = stage(full.size(), false, "deadline");
+  filesystem_test::readDelayMs = 0;
+  assert(slow.sourceReadMs >= BotSourceReadTotalMs && filesystem_test::bytesRead < full.size());
+  activate(false);
   assert(f.command(peer, "!custom bounded") == "SPIFFS:bounded");
   assert(SPIFFS.exists(BotStagedSourcePath)); // The core never edits installer storage.
   f.bot.stop(); f.start(); f.learn(peer);
@@ -4353,25 +4365,26 @@ static void native_utilities() {
 }
 
 #ifdef BOT_HOST_RUNNER
-static std::atomic<bool> sourceCopyPaused{false}, sourceCopyPauseEntered{false};
+static std::atomic<bool> sourceReadPaused{false}, sourceReadPauseEntered{false};
 static bool sourceLivePauseOnCommit = false, sourceLiveReadFaultOnCommit = false;
 static bool sourceResultHeld = false;
 static void clearSourceFaults() {
-  sourceCopyPaused = false;
+  sourceReadPaused = false;
   sourceLivePauseOnCommit = sourceLiveReadFaultOnCommit = false;
   filesystem_test::readLimit = std::numeric_limits<size_t>::max();
 }
 static bool prepareHostRunner() {
+  static const auto dispatcher = std::this_thread::get_id();
   filesystem_test::step = [](const char *checkpoint) {
-    if (!strcmp(checkpoint, "file.before-write") && sourceCopyPaused.load()) {
-      sourceCopyPauseEntered = true;
-      while (sourceCopyPaused.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      sourceCopyPauseEntered = false;
+    if (!strcmp(checkpoint, "file.before-open-read") && sourceReadPaused.load() && std::this_thread::get_id() != dispatcher) {
+      sourceReadPauseEntered = true;
+      while (sourceReadPaused.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      sourceReadPauseEntered = false;
     }
   };
   identity_test::afterCommit = [] {
     if (sourceLivePauseOnCommit) {
-      sourceLivePauseOnCommit = false; sourceCopyPaused = true;
+      sourceLivePauseOnCommit = false; sourceReadPaused = true;
     }
     if (sourceLiveReadFaultOnCommit) {
       sourceLiveReadFaultOnCommit = false; filesystem_test::readLimit = 0;
@@ -5735,7 +5748,7 @@ static int botHostRunner(int argc, char **argv) {
       bool enabled = true, known = true;
       if (fault == "storage") identity_test::failRead = true;
       else if (fault == "commit" || fault == "unknown-commit") identity_test::failCommit = true;
-      else if (fault == "source-copy-pause") sourceCopyPaused = true;
+      else if (fault == "source-read-pause") sourceReadPaused = true;
       else if (fault == "source-live-pause") sourceLivePauseOnCommit = true;
       else if (fault == "source-live-read") sourceLiveReadFaultOnCommit = true;
       else if (fault == "source-result-held") {
@@ -5746,14 +5759,14 @@ static int botHostRunner(int argc, char **argv) {
         sourceResultHeld = true;
         fixture->step(80);
       }
-      else if (fault == "source-copy-wait") {
+      else if (fault == "source-read-wait") {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!sourceCopyPauseEntered.load() && std::chrono::steady_clock::now() < deadline)
+        while (!sourceReadPauseEntered.load() && std::chrono::steady_clock::now() < deadline)
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!sourceCopyPauseEntered.load()) {
+        if (!sourceReadPauseEntered.load()) {
           clearSourceFaults();
-          return runnerFailure(output, jsonl, "source_copy_pause", "source copy did not reach pause",
-                               "Source copy did not reach pause", 1);
+          return runnerFailure(output, jsonl, "source_read_pause", "source read did not reach pause",
+                               "Source read did not reach pause", 1);
         }
       }
       else if (fault == "off") {

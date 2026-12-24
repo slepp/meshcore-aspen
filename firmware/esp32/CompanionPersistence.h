@@ -14,6 +14,10 @@ namespace onchip {
 template<unsigned Limit> class CompanionAdvertCache {
   struct Entry { uint8_t key[32]{}, bytes[255]{}, size = 0; } entries_[Limit]{};
 public:
+  bool empty() const {
+    for (const auto &entry : entries_) if (entry.size) return false;
+    return true;
+  }
   bool put(const uint8_t *key, int keySize, const uint8_t *bytes, int size) {
     if (keySize != 32 || size < 1 || size > 255) return false;
     Entry *slot = nullptr;
@@ -35,6 +39,20 @@ public:
   void forget(const uint8_t *key) {
     for (auto &entry : entries_) if (entry.size && !memcmp(entry.key, key, 32)) entry.size = 0;
   }
+  template<class Store> bool writeTo(Store &store) const {
+    for (const auto &entry : entries_)
+      if (entry.size && !store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;
+    return true;
+  }
+  // A newer advert or a recycled slot must survive completion of an older save.
+  void acknowledge(const CompanionAdvertCache &saved) {
+    for (unsigned i = 0; i < Limit; ++i) {
+      auto &live = entries_[i];
+      const auto &copy = saved.entries_[i];
+      if (live.size && live.size == copy.size && !memcmp(live.key, copy.key, 32) &&
+          !memcmp(live.bytes, copy.bytes, live.size)) live.size = 0;
+    }
+  }
   template<class Store> bool flush(Store &store) {
     for (auto &entry : entries_) if (entry.size) {
       if (!store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;
@@ -46,13 +64,14 @@ public:
 namespace companion_persistence {
 constexpr size_t ContactBytes = 152;
 enum class Status { Valid, Invalid, Unreadable };
-inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit) {
+inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit, bool requireDigest = false) {
   auto file = fs.open(path, "r");
   if (!file) return Status::Unreadable;
   if (file.size() > limit * ContactBytes + 32) return Status::Invalid;
   const size_t size = file.size();
   // Older applications may rewrite legacy records or clear all contacts after rollback.
   const bool legacy = size % ContactBytes == 0;
+  if (legacy && (requireDigest || !strcmp(path, "/contacts3-writing"))) return Status::Invalid;
   if (!legacy && size % ContactBytes != 32) return Status::Invalid;
   SHA256 hash; uint8_t buffer[128], expected[32], actual[32];
   size_t remaining = legacy ? size : size - 32;
@@ -61,13 +80,17 @@ inline Status contactsStatus(fs::FS &fs, const char *path, unsigned limit) {
     if (file.read(buffer, count) != count) return Status::Unreadable;
     hash.update(buffer, count); remaining -= count;
   }
-  if (legacy) return strcmp(path, "/contacts3-writing") ? Status::Valid : Status::Invalid;
+  if (legacy) return Status::Valid;
   if (file.read(expected, 32) != 32) return Status::Unreadable;
   hash.finalize(actual, 32);
   return !memcmp(actual, expected, 32) ? Status::Valid : Status::Invalid;
 }
 inline bool contactsValid(fs::FS &fs, const char *path, unsigned limit) {
   return contactsStatus(fs, path, limit) == Status::Valid;
+}
+inline bool contactsCurrent(fs::FS &fs, unsigned limit) {
+  // Load legacy records after a downgrade, then add the digest on the next flush.
+  return contactsStatus(fs, "/contacts3", limit, true) == Status::Valid;
 }
 inline Status blobStatus(fs::FS &fs, const char *path, uint8_t *bytes, uint8_t &size) {
   size = 0;
@@ -96,23 +119,46 @@ inline uint8_t blobRead(fs::FS &fs, const char *path, uint8_t *bytes) {
   return size;
 }
 class CheckedStream final : public Stream {
-  File &file_;
+  File *file_ = nullptr;
+  uint8_t block_[512];
+  size_t used_ = 0;
+  void drain() {
+    if (used_ && !failed) failed = file_->write(block_, used_) != used_;
+    used_ = 0;
+  }
+  bool append(const uint8_t *bytes, size_t size) {
+    while (size && !failed) {
+      const size_t n = std::min(size, sizeof(block_) - used_);
+      memcpy(block_ + used_, bytes, n);
+      bytes += n; used_ += n; size -= n;
+      if (used_ == sizeof(block_)) drain();
+    }
+    return !failed;
+  }
 public:
   SHA256 hash;
   size_t written = 0;
   bool failed = false;
   int firstRead = -1, lastRead = -1;
-  explicit CheckedStream(File &file) : file_(file) {}
+  CheckedStream() = default; // Measure the serialized bytes without opening a file for writing.
+  explicit CheckedStream(File &file) : file_(&file) {}
   size_t write(uint8_t byte) override { return write(&byte, 1); }
   size_t write(const uint8_t *bytes, size_t size) override {
-    const size_t count = file_.write(bytes, size);
+    if (file_ && !append(bytes, size)) return 0;
     hash.update(bytes, size); written += size;
-    failed = failed || count != size;
-    return count;
+    return size;
+  }
+  bool finishContacts() {
+    uint8_t digest[32];
+    hash.finalize(digest, sizeof(digest));
+    append(digest, sizeof(digest));
+    flush();
+    return !failed;
   }
   int read() override {
-    const bool pending = file_.available() > 0;
-    const int value = file_.read();
+    if (!file_) return -1;
+    const bool pending = file_->available() > 0;
+    const int value = file_->read();
     failed = failed || (pending && value < 0);
     if (value >= 0 && value != ' ' && value != '\r' && value != '\n' && value != '\t') {
       if (firstRead < 0) firstRead = value;
@@ -120,9 +166,13 @@ public:
     }
     return value;
   }
-  int available() override { return file_.available(); }
+  int available() override { return file_ ? file_->available() : 0; }
   int peek() override { return -1; }
-  void flush() override { file_.flush(); }
+  void flush() override {
+    if (!file_) return;
+    drain();
+    file_->flush();
+  }
 };
 inline bool matches(fs::FS &fs, const char *path, size_t size, const uint8_t expected[32]) {
   auto file = fs.open(path, "r");
@@ -135,6 +185,14 @@ inline bool matches(fs::FS &fs, const char *path, size_t size, const uint8_t exp
   }
   hash.finalize(digest, sizeof(digest));
   return !memcmp(digest, expected, sizeof(digest));
+}
+template<class Prefs> bool prefsCurrent(fs::FS &fs, Prefs &prefs, bool requireBackup = false) {
+  CheckedStream stream;
+  if (!prefs.saveSerial(stream) || !stream.written) return false;
+  uint8_t digest[32];
+  stream.hash.finalize(digest, sizeof(digest));
+  return matches(fs, "/prefs.json", stream.written, digest) &&
+         (!requireBackup || matches(fs, "/prefs.json-prev", stream.written, digest));
 }
 template<class Prefs> Status prefsStatus(fs::FS &fs, const char *path) {
   auto file = fs.open(path, "r");
@@ -181,7 +239,7 @@ template<class Prefs> bool savePrefs(fs::FS &fs, Prefs &prefs) {
   if (!file) return false;
   CheckedStream stream(file);
   const bool saved = prefs.saveSerial(stream);
-  file.flush(); file.close();
+  stream.flush(); file.close();
   uint8_t digest[32]; stream.hash.finalize(digest, sizeof(digest));
   return saved && !stream.failed && matches(fs, stage, stream.written, digest) &&
       publish(fs, stage, "/prefs.json", [&](const char *path) { return prefsStatus<Prefs>(fs, path); });

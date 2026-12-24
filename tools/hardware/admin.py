@@ -144,6 +144,15 @@ def reciprocal_path(secret, sender, target, packet, learned):
     return b"\x22" + learned + bytes((target[0], sender[0])) + encrypt(secret, body)
 
 
+def relay_path(value):
+    hops = value.lower().split(",")
+    width = len(hops[0]) // 2
+    if (width not in (1, 2, 3) or len(hops) > 63 or width * len(hops) > 64 or
+            any(len(h) != width * 2 or not re.fullmatch("[0-9a-f]+", h) for h in hops)):
+        raise argparse.ArgumentTypeError("Use equal-width repeater prefixes of 2, 4 or 6 hex digits, up to 64 bytes")
+    return bytes([((width - 1) << 6) | len(hops)]) + bytes.fromhex("".join(hops))
+
+
 class NativeClient:
     def __init__(self, gateway, port, seed_file, target, password, timeout=20, room=False, path=None,
                  tagged=True, retry_commands=True):
@@ -168,10 +177,20 @@ class NativeClient:
         self.received_cli = deque(maxlen=32)
         self.routed_responses = self.incomplete_routes = self.route_repairs = 0
         self.timeout = timeout
+        self.forward_wait = .35
         self.connection = socket.create_connection((gateway, port), timeout=5)
         self.tag = secrets.randbits(64)
         try:
-            self.exchange(password, login=True, room=room)
+            try:
+                self.exchange(password, login=True, room=room)
+            except TimeoutError:
+                if path is None or not retry_commands or room:
+                    raise
+                # A lost login has no cached reply. Allow the mast's one-second
+                # login interval and use a fresh timestamp before any command.
+                if self.timeout < 1.1:
+                    time.sleep(1.1 - self.timeout)
+                self.exchange(password, login=True)
             if path is not None:
                 self.path = path
                 self.send_fixed_path()
@@ -187,41 +206,119 @@ class NativeClient:
             raise ValueError("No fixed native return route")
         # Match the native reciprocal-PATH delay; the relay may still be sending the login reply.
         time.sleep(.5)
-        body = self.fixed_path + b"\xff" + secrets.token_bytes(4)
+        width = 1 + (self.fixed_path[0] >> 6)
+        hops = [self.fixed_path[i:i + width] for i in range(1, len(self.fixed_path), width)]
+        body = self.fixed_path[:1] + b"".join(reversed(hops)) + b"\xff" + secrets.token_bytes(4)
         packet = (b"\x22" + self.fixed_path + bytes((self.target[0], self.public[0])) +
                   encrypt(self.secret, body))
-        # The modem queues KISS data frames in arrival order, before the next command.
         self.connection.sendall(kiss(packet))
+        self.wait_for_forward(packet, self.fixed_path)
 
-    def exchange(self, text, login=False, room=False):
+    def wait_for_forward(self, packet, route):
+        # Let the nearest two repeaters clear the shared channel. A copy
+        # only paces the next send. The receiver's bitmap decides delivery.
+        hops = min(2, route[0] & 63)
+        if not hops:
+            return
+        width = 1 + (route[0] >> 6)
+        forwarded = kiss(bytes((packet[0], route[0] - hops)) + packet[2 + hops * width:])
+        started = time.monotonic()
+        end = started + min(self.timeout, self.forward_wait)
+        tail = b""
+        while (left := end - time.monotonic()) > 0:
+            self.connection.settimeout(left)
+            try:
+                data = self.connection.recv(512)
+            except socket.timeout:
+                return False
+            if not data:
+                raise ValueError("KISS gateway disconnected during upload")
+            tail += data
+            if forwarded in tail:
+                # A slow login, flash write or command retry says little about
+                # the airtime of a data frame. Follow actual forwarded copies.
+                samples = getattr(self, "forward_samples", None)
+                if samples is not None:
+                    samples.append(time.monotonic() - started)
+                    if len(samples) >= 4:
+                        typical = sorted(samples)[(3 * len(samples) - 1) // 4]
+                        self.forward_wait = max(.35, min(4., 1.5 * typical + .05))
+                return True
+            tail = tail[-len(forwarded):]
+        return False
+
+    def yield_to_traffic(self, delay, quiet):
+        # Only between unacknowledged parts. Give other KISS data frames
+        # time for a reply, ignoring modem indications and bounding busy airtime.
+        start = time.monotonic()
+        deadline = start + delay
+        limit = start + min(2., delay + 2 * quiet)
+        tail = b""
+        timeout = self.connection.gettimeout()
+        try:
+            while (left := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                try:
+                    data = self.connection.recv(512)
+                except socket.timeout:
+                    return
+                if not data:
+                    raise ValueError("KISS gateway disconnected during upload")
+                if b"\xc0\x00" in tail + data:
+                    deadline = min(limit, max(deadline, time.monotonic() + quiet))
+                tail = data[-1:]
+        finally:
+            self.connection.settimeout(timeout)
+
+    def exchange(self, text, login=False, room=False, *, part=False):
         self.timestamp = max(self.timestamp + 1, int(time.time()))
-        if not 0 < self.timestamp <= 0xffffffff:
+        reserve = not login and not part and text == "bulk reserve"
+        through = self.timestamp + (512 if reserve else 0)
+        if not 0 < through <= 0xffffffff:
             raise ValueError("Native timestamp exhausted")
-        fd = os.open(self.clock_file, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(str(self.timestamp))
-            stream.flush()
-            os.fsync(stream.fileno())
-        prefix = "" if login or not self.tagged else f"{self.tag:016x}|"
+        if through > getattr(self, "reserved", 0):
+            # Persist before transmission. A crash or a lost reply burns the
+            # whole range on reconnect, even on a client that never got the ACK.
+            temporary = self.clock_file.with_name(".clock-" + secrets.token_hex(8))
+            directory = os.open(self.clock_file.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                write_new_file(temporary, str(through).encode("ascii"), 0o600)
+                os.replace(temporary, self.clock_file)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+                temporary.unlink(missing_ok=True)
+            self.reserved = through
+        prefix = "" if login or part or not self.tagged else f"{self.tag:016x}|"
         self.tag = (self.tag + 1) % (1 << 64)
-        wire_text = (prefix + text).encode("ascii")
+        packed = part and isinstance(text, bytes)
+        wire_text = text if packed else (prefix + text).encode("ascii")
         if len(wire_text) > (15 if login else 162):
             raise ValueError("Native text capacity exceeded")
         body = struct.pack("<I", self.timestamp)
         if login and room:
             body += struct.pack("<I", self.timestamp)  # Native room sync-since, not mast CLI framing.
-        body += wire_text + b"\0" if login else b"\x04" + wire_text
+        if packed:
+            body += b"\xb1" + wire_text
+        else:
+            body += wire_text + b"\0" if login else b"\x04" + wire_text
         route = b"\x80" if self.path is None else self.path
-        header = (7 if login else 2) << 2 | (1 if self.path is None else 2)
+        kind = 0 if packed else 7 if login else 2
+        header = kind << 2 | (1 if self.path is None else 2)
         identities = bytes((self.target[0],)) + self.public if login else bytes((self.target[0], self.public[0]))
         packet = bytes((header,)) + route + identities + encrypt(self.secret, body)
         if len(packet) > 255:
             raise ValueError("Native packet capacity exceeded")
         self.connection.sendall(kiss(packet))
+        if part:
+            return self.wait_for_forward(packet, route)
         deadline = time.monotonic() + self.timeout
         attempts = 0
         retry_limit = 2 if getattr(self, "retry_commands", True) else 0
-        next_retry = time.monotonic() + self.timeout / 3
+        interval = self.timeout / 3
+        if not login and text.startswith("bulk ") and text != "bulk api":
+            interval = min(interval, max(1.5, self.forward_wait * 4))
+        next_retry = time.monotonic() + interval
         frame, escaped, valid = bytearray(), False, False
         total = 0
         route_repaired = False
@@ -229,6 +326,8 @@ class NativeClient:
             wake = min(deadline, next_retry) if not login and attempts < retry_limit else deadline
             self.connection.settimeout(max(.01, wake - time.monotonic()))
             try:
+                if wake <= time.monotonic():
+                    raise socket.timeout
                 data = self.connection.recv(512)
             except socket.timeout:
                 if login or attempts == retry_limit:
@@ -239,7 +338,7 @@ class NativeClient:
                 retry_body = body[:4] + bytes((4 | attempts,)) + body[5:]
                 retry_packet = bytes((header,)) + route + identities + encrypt(self.secret, retry_body)
                 self.connection.sendall(kiss(retry_packet))
-                next_retry = time.monotonic() + self.timeout / 3
+                next_retry = time.monotonic() + interval
                 continue
             if not data:
                 raise ValueError("Gateway disconnected; outcome unknown")
@@ -532,6 +631,274 @@ def download(client, limit=None):
     return bytes(source)
 
 
+BULK_API = "Bulk v1 cells=64 bytes=3072 timeout=120"
+PACKED_API = "Bulk v2 cells=64 bytes=3072 timeout=120 pack=3"
+
+
+def lz4_block(data):
+    """Encode one independent LZ4 block. Keep five final literals and the
+    last match at least twelve bytes from EOF for standard block decoders.
+    """
+    out = bytearray()
+    last = {}
+
+    def length(n):
+        if n >= 15:
+            more, tail = divmod(n - 15, 255)
+            out.extend(b"\xff" * more)
+            out.append(tail)
+
+    start = i = 0
+    while i <= len(data) - 12:
+        key = data[i:i+4]
+        prev = last.get(key)
+        last[key] = i
+        if prev is None:
+            i += 1
+            continue
+        match = 4
+        while i + match < len(data) - 5 and data[prev + match] == data[i + match]:
+            match += 1
+        out.append((min(i - start, 15) << 4) | min(match - 4, 15))
+        length(i - start)
+        out.extend(data[start:i])
+        out.extend((i - prev).to_bytes(2, "little"))
+        length(match - 4)
+        i += match
+        start = i
+    out.append(min(len(data) - start, 15) << 4)
+    length(len(data) - start)
+    out.extend(data[start:])
+    return bytes(out)
+
+
+class RelayPacing:
+    """Pace routed bursts independently of the receiver's durable cursor."""
+
+    def __init__(self):
+        self.cells = 64
+        self.repair = False
+        self.burst = 0
+        self.unheard = 0
+
+    def backoff(self, missing, count):
+        self.repair = True
+        self.burst = 0
+        if 2 * missing >= count:
+            self.cells = 32
+
+    def accepted(self):
+        if not self.repair:
+            self.cells = 64
+        self.repair = False
+        self.burst = 0
+
+    def yield_channel(self, client, forwarded):
+        if forwarded is None:
+            return
+        self.unheard = 0 if forwarded else min(3, self.unheard + 1)
+        samples = sorted(client.forward_samples)
+        typical = samples[len(samples) // 2] if samples else .15
+        # Keep a clean burst within roughly half a second of relay work.
+        # On slower paths split the same listening budget across both parts.
+        fast = typical < .25
+        recovery = self.repair or self.cells < 64
+        self.burst += 1
+        if self.burst < 2 and forwarded and not recovery and fast:
+            return
+        gap = min(1.3, max(.28, typical * 1.6))
+        gap *= 1.4 if recovery else self.burst
+        self.burst = 0
+        if self.unheard:
+            # The timeout already gave the relay a turn. On a slow route
+            # allow time for a competing packet's reply as well.
+            gap *= self.unheard - 1 if fast else .5 * self.unheard
+        # Vary the phase against periodic adverts and other uploaders.
+        if gap:
+            client.yield_to_traffic(min(2., gap * (.85 + secrets.randbelow(301) / 1000)),
+                                    min(.8, max(.18, typical * 1.5)))
+
+
+def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None, source_cells=None,
+                pacing=None):
+    """Only the numbered bytes are repeatable. Never retry a publication."""
+    digest = hashlib.sha256(payload).hexdigest()
+    following = base + (len(payload) + CHUNK - 1) // CHUNK
+    encoding = ""
+    if compressed is not None:
+        encoding = f" lz4={len(payload)}"
+        payload = compressed
+    header = f"bulk {kind} {identifier} {base} {len(payload)} {digest}{encoding}"
+    count = (len(payload) + CHUNK - 1) // CHUNK
+    full = (1 << count) - 1
+    missing = full
+    best, remaining = count, 5
+    for attempt in range(10):
+        if not remaining:
+            break
+        remaining -= 1
+        try:
+            if isinstance(client, NativeClient):
+                todo = missing
+                while todo:
+                    i = (todo & -todo).bit_length() - 1
+                    run = 1
+                    while packed and run < 3 and todo & (1 << (i + run)):
+                        run += 1
+                    data = payload[i * CHUNK:(i + run) * CHUNK]
+                    part = (bytes.fromhex(digest[:16]) + bytes((i, len(data))) + data if packed else
+                            f"part {digest[:16]} {i} {data.hex()}")
+                    forwarded = client.exchange(part, part=True)
+                    if pacing:
+                        pacing.yield_channel(client, forwarded)
+                    todo &= ~(((1 << run) - 1) << i)
+                reply = client.command(header)
+            else:
+                reply = client.post("/admin/command", f"{header} {payload.hex()}")
+        except TimeoutError:
+            if not getattr(client, "retry_commands", True):
+                raise
+            # A completed block clears the receiver's bitmap. A lost reply
+            # can therefore look like loss of every part on the next probe.
+            if (isinstance(client, NativeClient) and source_cells is not None and
+                    (following % 64 == 0 or following == source_cells)):
+                status_command = "source wasm status" if kind == "wasm" else "source status"
+                try:
+                    status = client.command(status_command)
+                except TimeoutError:
+                    status = ""
+                if status.startswith("Error:"):
+                    raise ValueError(status)
+                cursor = re.search(r"\bupload=([0-9a-f]{16}|none) next=(\d+)/(\d+)\b", status)
+                if cursor:
+                    if cursor[1] != identifier or int(cursor[3]) != source_cells:
+                        raise ValueError("Source upload changed while awaiting acknowledgement")
+                    if int(cursor[2]) == following:
+                        return f"ACK {identifier} next={following}"
+                    if int(cursor[2]) > following:
+                        raise ValueError("Source upload advanced beyond the expected block")
+            if attempt == 9 or not remaining:
+                raise
+            if pacing:
+                pacing.backoff(count, count)
+            # Probe a radio window before sending any parts again.
+            missing = 0
+            continue
+        if reply == f"RESEND {digest[:16]}":
+            if pacing:
+                pacing.backoff(count, count)
+            missing = full
+            continue
+        match = re.fullmatch(r"MISS " + digest[:16] + r" ([0-9a-f]{16})", reply)
+        if match:
+            missing = int(match[1], 16)
+            if not 0 < missing <= full:
+                raise ValueError("Invalid missing-cell bitmap")
+            if pacing:
+                pacing.backoff(missing.bit_count(), count)
+            if missing.bit_count() < best:
+                best, remaining = missing.bit_count(), 5
+            continue
+        if reply.startswith("Error:"):
+            raise ValueError(reply)
+        return reply
+    raise TimeoutError(f"Block at cell {base} still incomplete; resume the upload")
+
+
+def transfer(client, prefix, identifier, payload, received, progress=None):
+    transport = client.client if isinstance(client, RuntimeClient) else client
+    kind = {"source": "wasm" if isinstance(client, RuntimeClient) and
+            client.runtime == bot_packages.WASM_RUNTIME else "lua",
+            "packet 0": "packet0", "packet 1": "packet1", "cloudroom config": "room", "data": "data"}[prefix]
+    radio = isinstance(transport, NativeClient)
+    api = None
+    if (radio or isinstance(transport, WebClient)) and received < len(payload):
+        started = time.monotonic()
+        api = transport.command("bulk api")
+        if radio:
+            transport.forward_samples = deque(maxlen=8)
+            transport.forward_wait = max(.35, min(4., time.monotonic() - started))
+    reserve = radio and api == PACKED_API + " lz4=1 reserve=512"
+    lz4 = reserve or (radio and api == PACKED_API + " lz4=1")
+    if reserve and len(payload) - received > 3 * CHUNK:
+        started = time.monotonic()
+        if transport.command("bulk reserve") != "Reserved 512":
+            raise ValueError("Radio did not confirm the upload timestamp range")
+        transport.forward_wait = max(.35, min(transport.forward_wait, time.monotonic() - started))
+    packed = lz4 or (radio and api == PACKED_API)
+    bulk = packed or api == BULK_API
+    # Direct KISS bursts leave room for the final request. A routed
+    # transmitter yields to each forwarder and can span a storage block.
+    path = getattr(transport, "path", None) if radio else None
+    cells = 64 if bulk else 1
+    pacing = RelayPacing() if bulk and path and path[0] & 63 else None
+    if bulk and radio and not pacing:
+        cells = 24 if packed else 8
+    count = (len(payload) + CHUNK - 1) // CHUNK
+    offset = received
+    while offset < len(payload):
+        if pacing:
+            cells = pacing.cells
+        boundary = (offset // 3072 + 1) * 3072
+        data = payload[offset:min(offset + cells * CHUNK, boundary)]
+        compressed = None
+        if lz4 and prefix == "source":
+            # A compressible page group may fit in one direct KISS burst.
+            raw = payload[offset:boundary]
+            wire = lz4_block(raw)
+            if len(wire) > cells * CHUNK and len(raw) > len(data):
+                raw = data
+                wire = lz4_block(raw)
+            if len(wire) + 16 <= len(raw) and len(wire) <= cells * CHUNK:
+                data, compressed = raw, wire
+        index = offset // CHUNK
+        end = offset + len(data)
+        if bulk:
+            response = bulk_window(transport, kind, identifier, index, data, packed=packed,
+                                   compressed=compressed, source_cells=count if prefix == "source" else None,
+                                   pacing=pacing)
+            if pacing:
+                pacing.accepted()
+        else:
+            command = f"{prefix} chunk {identifier} {index} {data.hex()}"
+            for attempt in range(3):
+                try:
+                    response = checked(client, command)
+                    break
+                except TimeoutError:
+                    if attempt == 2 or not getattr(transport, "retry_commands", True):
+                        raise
+        offset = end
+        following = (end + CHUNK - 1) // CHUNK
+        if prefix == "source":
+            durable = f"ACK {identifier} next={following}"
+            if response == durable:
+                if progress:
+                    progress(f"Durable chunk {following}/{count}")
+            elif response != durable + " buffered" or following == count:
+                raise ValueError("Chunk not durably acknowledged")
+        elif prefix == "data":
+            if response != f"RECEIVED {end}":
+                raise ValueError("Bot-data upload acknowledgement mismatch")
+        else:
+            name = "Cloud room" if kind == "room" else "Packet"
+            if response not in (f"{name} chunk saved received={end}", f"{name} chunk buffered received={end}"):
+                raise ValueError(f"{name} chunk was not acknowledged at the expected offset")
+
+
+def source_finished(status):
+    state = re.search(r"\bstate=(pending|failed|active|saved);", status)
+    if state:
+        if state[1] == "failed":
+            raise ValueError(status)
+        return state[1] in ("active", "saved")
+    if "live retry pending" in status:
+        return False
+    if "Error:" in status:
+        raise ValueError(status)
+    return "durably saved and active" in status or "bot disabled" in status
+
+
 def install(client, source, progress=print, expected_base_hash=None):
     if expected_base_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", expected_base_hash):
         raise ValueError("Source commit base requires a complete lowercase SHA256")
@@ -561,28 +928,13 @@ def install(client, source, progress=print, expected_base_hash=None):
     next_chunk = int(match[1])
     if next_chunk > (len(source) + CHUNK - 1) // CHUNK:
         raise ValueError("Invalid resume position")
-    for index in range(next_chunk, (len(source) + CHUNK - 1) // CHUNK):
-        data = source[index * CHUNK:(index + 1) * CHUNK]
-        command = f"source chunk {identifier} {index} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, command)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-                # Repeating this exact numbered chunk cannot reapply a mutation.
-        if response != f"ACK {identifier} next={index + 1}":
-            raise ValueError("Chunk not durably acknowledged")
-        progress(f"Durable chunk {index + 1}/{(len(source) + CHUNK - 1) // CHUNK}")
+    transfer(client, "source", identifier, source, next_chunk * CHUNK, progress)
     base = " " + expected_base_hash if expected_base_hash else ""
     progress(checked(client, f"source commit {identifier}{base}"))
     for _ in range(20):
         time.sleep(.5)
         status = checked(client, "source status")
-        if "Error:" in status:
-            raise ValueError(status)
-        if "durably saved and active" in status or "bot disabled" in status:
+        if source_finished(status):
             if not checked(client, "source hash").startswith("SHA256 " + digest + " "):
                 raise ValueError("A different source is selected; installation was superseded")
             progress(status)
@@ -615,18 +967,7 @@ def install_packet(client, slot, source, progress=print):
     received = int(match[1])
     if received > len(source) or (received != len(source) and received % CHUNK):
         raise ValueError("Invalid packet upload resume offset")
-    for offset in range(received, len(source), CHUNK):
-        data = source[offset:offset + CHUNK]
-        text = f"{prefix} chunk {identifier} {offset // CHUNK} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, text)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-        if response != f"Packet chunk saved received={offset + len(data)}":
-            raise ValueError("Packet chunk was not acknowledged at the expected offset")
+    transfer(client, prefix, identifier, source, received)
     try:
         progress(checked(client, f"{prefix} commit {identifier}"))
     except (TimeoutError, socket.timeout):
@@ -824,18 +1165,7 @@ def configure_cloudroom(client, content, progress=print):
     received = int(match[1]) if match else -1
     if not 0 <= received <= len(record) or (received != len(record) and received % CHUNK):
         raise ValueError("Invalid cloud room upload resume offset")
-    for offset in range(received, len(record), CHUNK):
-        data = record[offset:offset + CHUNK]
-        command = f"cloudroom config chunk {identifier} {offset // CHUNK} {data.hex()}"
-        for attempt in range(3):
-            try:
-                response = checked(client, command)
-                break
-            except (TimeoutError, socket.timeout):
-                if attempt == 2:
-                    raise
-        if response != f"Cloud room chunk saved received={offset + len(data)}":
-            raise ValueError("Cloud room chunk was not acknowledged at the expected offset")
+    transfer(client, "cloudroom config", identifier, record, received)
     try:
         response = checked(client, f"cloudroom config commit {identifier}")
     except (TimeoutError, socket.timeout):
@@ -902,9 +1232,7 @@ def wait_for_source_change(client, previous_hash, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         status = checked(client, "source status")
-        if "Error:" in status:
-            raise ValueError(status)
-        if "durably saved and active" in status or "bot disabled" in status:
+        if source_finished(status):
             current = checked(client, "source hash")
             if current.startswith("SHA256 ") and current.split()[1] != previous_hash:
                 return status, current
@@ -1027,10 +1355,7 @@ def data_restore(client, data, no_rearm=False):
     ident = digest[:16]
     if checked(client, f"data begin {ident} {digest}") != f"UPLOADING {ident} bytes={DATA_LIMIT}":
         raise ValueError("Bot-data upload was not admitted")
-    for offset in range(0, len(data), CHUNK):
-        reply = checked(client, f"data chunk {ident} {offset // CHUNK} {data[offset:offset + CHUNK].hex()}")
-        if reply != f"RECEIVED {min(offset + CHUNK, len(data))}":
-            raise ValueError("Bot-data upload acknowledgement mismatch")
+    transfer(client, "data", ident, data, 0)
     if checked(client, f"data stage {ident}") != f"PENDING {ident}":
         raise ValueError("Bot-data validation was not admitted")
     if data_wait(client, "STAGED") != f"STAGED {ident}":
@@ -1070,6 +1395,8 @@ def main():
         epilog="Global connection options precede the command. Use COMMAND --help for its options.")
     parser.add_argument("--gateway", help="KISS modem host for encrypted RF administration")
     parser.add_argument("--port", type=int, default=8001)
+    parser.add_argument("--via", type=relay_path, metavar="PREFIX[,PREFIX...]",
+                        help="route RF commands through repeater public key prefixes, nearest first")
     parser.add_argument("--target", help="full destination role public key")
     parser.add_argument("--seed-file", type=Path, help="0600 Ed25519 seed file for RF administration")
     parser.add_argument("--password-file", type=Path, help="0600 password file; omit for trusted-key RF login")
@@ -1223,6 +1550,8 @@ def main():
     keygen_parser.add_argument("private_key", type=Path)
     keygen_parser.add_argument("public_key", type=Path)
     args = parser.parse_args()
+    if args.via and (not args.gateway or args.web or args.unix_socket or args.willow_socket):
+        parser.error("--via requires an RF gateway")
     if args.action == "backup":
         node_backup.run(args, parser)
         return
@@ -1319,7 +1648,7 @@ def main():
                 if not args.gateway or not args.target or not args.seed_file or not 1 <= args.timeout <= 180:
                     raise ValueError("RF requires gateway, target, seed-file and timeout 1..180 seconds")
                 client = NativeClient(args.gateway, args.port, args.seed_file, args.target, password, args.timeout,
-                                      tagged=not args.untagged, retry_commands=not args.no_command_retry)
+                                      path=args.via, tagged=not args.untagged, retry_commands=not args.no_command_retry)
         if args.runtime == "wasm":
             client = runtime_client(client, bot_packages.WASM_RUNTIME)
         if args.action == "command":

@@ -8,6 +8,8 @@ bool mastRecord(const char *key, void *data, size_t size, bool write, bool &pres
 #endif
 #if defined(MESHCORE_MAST_ADMIN) && MESHCORE_MAST_ADMIN
 #include "BotWorker.h"
+#include "TransferBlock.h"
+#include <atomic>
 
 namespace onchip {
 struct MastPackageMetadata {
@@ -20,7 +22,13 @@ public:
   MastSource() = default;
   ~MastSource() { stop(); }
   bool begin();
-  void execute(const char *command, char *reply, size_t capacity);
+  struct Block {
+    const uint8_t *bytes;
+    size_t size;
+    uint32_t pending = 0;
+  };
+  void execute(const char *command, char *reply, size_t capacity, Block *block = nullptr);
+  bool pollBlock(uint32_t token, char *reply, size_t capacity);
   void loop();
   void stop();
 #if defined(MESHCORE_HOST_BOT_SOURCE) && MESHCORE_HOST_BOT_SOURCE
@@ -35,7 +43,23 @@ private:
   bool wasmJournalBlocked_ = false;
   MastSource *wasmSource_ = nullptr;
   const char *slotPath(uint8_t slot) const;
-  const char *uploadPath() const;
+  uint8_t freeSlot() const;
+  const char *uploadPath() const { return slotPath(freeSlot()); }
+  TransferBlock buffer_;
+  enum class WriteResult { Complete, FileError, ReadError, JournalError, Uncertain };
+  WriteResult writeBlock() const;
+  void finishBlock(WriteResult result, char *reply, size_t capacity);
+#if defined(ARDUINO_ARCH_ESP32) || defined(MESHCORE_MAST_WEB_TEST)
+  enum class Storage { Idle, Block, Metadata } storage_ = Storage::Idle;
+  std::atomic<bool> storageDone_{false};
+  bool startStorage(Storage operation);
+  void runStorage();
+  bool compatible_ = false;
+  char metadataError_[96]{};
+  WriteResult writtenResult_ = WriteResult::FileError;
+  uint32_t sequence_ = 0;
+  char receipt_[96]{};
+#endif
   const char *journalKey() const;
   size_t bundledSize() const;
   size_t sourceLimit() const { return wasmRuntime_ ? BotWasmPackageLimit : BotLuaSourceLimit; }
@@ -58,9 +82,7 @@ private:
   BotWorker &validator();
   bool pollValidation(BotWorker::Result &result);
   void stopValidation() {}
-  char copyFrom_[32]{}, copyTo_[32]{};
-  size_t copySize_ = 0;
-  uint32_t copyDeadline_ = 0;
+  uint32_t admissionDeadline_ = 0;
 #else
   BotWorker validator_;
   BotWorker &validator() { return validator_; }
@@ -68,10 +90,9 @@ private:
   void stopValidation() { validator_.stop(); }
 #endif
   enum class Phase {
-    Idle, CopyCandidate, Validating, AwaitPublication, CopyDurable, Commit,
-    CopyLive, AwaitStageLive, StageLive, ActivateLive, AwaitCopy, Recover
+    Idle, CheckCandidate, Validating, AwaitPublication, Commit,
+    StageLive, ActivateLive, Recover
   } phase_ = Phase::Idle;
-  Phase copyPhase_ = Phase::Idle;
   uint8_t candidate_ = Bundled;
   bool livePending_ = false;
   bool sealed_ = false;
@@ -84,14 +105,18 @@ private:
   bool publicationDurable_ = false;
   bool offlinePublication_ = false;
   char outcome_[192] = "bundled source";
-  bool prepareFile(uint8_t slot, Phase phase);
-  bool startCopy(const char *from, const char *to, size_t size, Phase phase);
+  void queueValidation(uint8_t candidate);
   bool startValidation(uint8_t candidate);
+  bool checkCandidate(char *error, size_t capacity) const;
   bool metadata(uint8_t slot, MastPackageMetadata &value, char *error, size_t capacity) const;
   bool compatible(const MastPackageMetadata &active, const MastPackageMetadata &candidate,
                   bool rollback, char *error, size_t capacity) const;
   bool acceptPackageFetch(const BotHttpsFetchResult &result);
-  bool save(const Deployment &deployment, const Upload &upload);
+  WriteResult writeJournal(const Deployment &deployment, const Upload &upload) const;
+  bool acceptJournal(WriteResult result);
+  bool save(const Deployment &deployment, const Upload &upload) {
+    return acceptJournal(writeJournal(deployment, upload));
+  }
   bool offlineLuaPublicationCurrent() const;
   void fail(const char *message);
   void liveFailed(const char *message);

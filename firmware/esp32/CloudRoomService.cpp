@@ -370,7 +370,8 @@ bool requestCloudRoomAdvertisement(unsigned alias) {
   if (alias>=service.aliases) return false;
   service.advertisements.fetch_or(1u<<alias,std::memory_order_relaxed);return true;
 }
-void cloudRoomCommand(const char *command, char *reply, size_t capacity) {
+void cloudRoomCommand(const char *command, char *reply, size_t capacity, const uint8_t *managementKey) {
+  (void)managementKey;
 #if ONCHIP_CLOUD_ROOM_LINK
   if (cloudRoomLinkCommand(command, reply, capacity)) return;
 #endif
@@ -381,7 +382,7 @@ void cloudRoomCommand(const char *command, char *reply, size_t capacity) {
              unsigned(service.connectedAliases.load(std::memory_order_relaxed)),
              unsigned(service.advertisements.load(std::memory_order_relaxed)));
 #if ONCHIP_CLOUD_ROOM_LINK
-    if (n > 0 && size_t(n) < capacity) cloudRoomLinkStatus(reply + n, capacity - size_t(n));
+    if (n > 0 && size_t(n) < capacity) cloudRoomLinkStatus(reply + n, capacity - size_t(n), managementKey);
 #endif
     (void)n;
     return;
@@ -431,7 +432,8 @@ void loopCloudRoom() {}
 unsigned cloudRoomAliases() { return 0; }
 const uint8_t *cloudRoomPublicKey(unsigned) { return nullptr; }
 bool requestCloudRoomAdvertisement(unsigned) { return false; }
-void cloudRoomCommand(const char *command, char *reply, size_t capacity) {
+void cloudRoomCommand(const char *command, char *reply, size_t capacity, const uint8_t *managementKey) {
+  (void)managementKey;
   snprintf(reply, capacity, !*command || !strcmp(command, "status") ?
            "Cloud room aliases=0 sockets=0 wss-mask=0 advert-pending=0" :
            "Error: cloud room is disabled in this image; use the privately configured cloudroom profile");

@@ -43,6 +43,7 @@ bool loadTelemetryConfig(TelemetryConfig &config);
 bool saveTelemetryConfig(const TelemetryConfig &config);
 
 struct TelemetrySample {
+  uint32_t peakUs = 0, gapUs = 0, gaps50 = 0, gaps250 = 0;
   RadioDashboard::Totals totals;
   RadioDashboard::RadioStatus radio;
   uint32_t largestHeap = 0, psramTotal = 0, psramFree = 0, psramMinimum = 0,

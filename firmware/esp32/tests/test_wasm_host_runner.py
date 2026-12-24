@@ -168,24 +168,24 @@ class WasmHostRunnerTests(unittest.TestCase):
         self.assertEqual(len(statuses), 2)
         self.assertEqual(statuses[0], statuses[1])
 
-    def test_lua_retry_cannot_interrupt_wasm_copy_or_live_publication(self):
-        for fault in ("source-copy-pause", "source-live-pause"):
+    def test_lua_retry_cannot_interrupt_wasm_validation_or_live_publication(self):
+        for fault in ("source-read-pause", "source-live-pause"):
             with self.subTest(fault=fault):
                 records = self.conflict_replay("wasm-retry-" + fault, "c-notes.wasm",
                     {"prior.lua": "function lkeep() return kv.get('keep') or 'prior Lua' end"}, [
                         "@install {prior.lua}", "!wnote durable", "@install {rust-notes.wasm}", "!rnote durable",
                         "@fault " + fault, "@source-now wasm rollback", "@pump 60",
-                        "@fault source-copy-wait", *self.immediate_snapshot(), "@staging", "@status",
+                        "@fault source-read-wait", *self.immediate_snapshot(), "@staging", "@status",
                         "@source-now retry", "@staging", *self.immediate_snapshot(), "@status",
                         "@fault off", "@pump 1200", "!lkeep", "!wnote", "!ping",
                     ])
                 self.assert_retry_denied_without_mutation(records)
                 wasm_status = next(r["text"] for r in records if r["type"] == "source_control" and
                                    r["command"] == "wasm status")
-                self.assertIn("gen=2 active=1" if fault == "source-copy-pause" else "gen=3 active=0",
+                self.assertIn("gen=2 active=1" if fault == "source-read-pause" else "gen=3 active=0",
                               wasm_status)
-                self.assertIn("activation not committed" if fault == "source-copy-pause" else
-                              "source selected; live copy pending", wasm_status)
+                self.assertIn("activation not committed" if fault == "source-read-pause" else
+                              "source durably saved; live activation pending", wasm_status)
                 replies = {r["command"]: r["text"] for r in records if r["type"] == "reply"}
                 self.assertEqual(replies["!lkeep"], "prior Lua")
                 self.assertEqual(replies["!wnote"], "durable")

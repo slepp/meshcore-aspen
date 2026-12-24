@@ -201,7 +201,7 @@ class WorkerProcessTest(unittest.TestCase):
         for index, offset in enumerate(range(0, len(data), 48)):
             self.assertEqual(self.admin(process, f"source chunk {upload_id} {index} "
                                                f"{data[offset:offset + 48].hex()}"),
-                             f"ACK {upload_id} next={index + 1}")
+                             f"ACK {upload_id} next={index + 1}" + (" buffered" if offset + 48 < len(data) and (index + 1) % 64 else ""))
         self.assertIn("Accepted verification", self.admin(process, f"source commit {upload_id}"))
         return digest
 
@@ -754,22 +754,24 @@ class WorkerProcessTest(unittest.TestCase):
 
     def test_interrupted_source_upload_resumes_on_restart(self):
         source = (b"function custom(text) reply('Resumed:'..text) end "
-                  b"command('custom','text:text:150','Resumed')")
+                  b"command('custom','text:text:150','Resumed')" + b" " * 3072)
         upload_id = "abababababababab"
         digest = hashlib.sha256(source).hexdigest()
         first = self.start()
         self.ready(first)
         self.assertEqual(self.admin(first, f"source begin {upload_id} {len(source)} {digest}"),
                          f"ACK {upload_id} next=0")
-        self.assertEqual(self.admin(first, f"source chunk {upload_id} 0 {source[:48].hex()}"),
-                         f"ACK {upload_id} next=1")
+        for i in range(65):
+            reply = self.admin(first, f"source chunk {upload_id} {i} {source[i*48:(i+1)*48].hex()}")
+            self.assertEqual(reply, f"ACK {upload_id} next={i+1}" + ("" if i == 63 else " buffered"))
         self.stop(first)
         second = self.start()
         self.ready(second)
         self.assertEqual(self.admin(second, f"source begin {upload_id} {len(source)} {digest}"),
-                         f"ACK {upload_id} next=1")
-        self.assertEqual(self.admin(second, f"source chunk {upload_id} 1 {source[48:].hex()}"),
-                         f"ACK {upload_id} next=2")
+                         f"ACK {upload_id} next=64")
+        for i in (64, 65):
+            reply = self.admin(second, f"source chunk {upload_id} {i} {source[i*48:(i+1)*48].hex()}")
+            self.assertEqual(reply, f"ACK {upload_id} next={i+1}" + (" buffered" if i == 64 else ""))
         self.assertIn("Accepted verification", self.admin(second, f"source commit {upload_id}"))
         self.active(second, 0)
         self.assertIn(digest, self.admin(second, "source hash"))

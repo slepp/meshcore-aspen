@@ -134,15 +134,21 @@ class NativeContacts(unittest.TestCase):
         original_worker = self.worker()
         self.send("!remember camp retained-recovery")
         self.assertIn(b"Saved note camp", self.reply())
+        self.assertIn("lookup=companion recovered=1", self.admin("bot contacts"))
         self.service.stop_process()
         self.assertFalse((Path("/proc") / str(original_worker)).exists())
         self.service.start_process(native=True)
         self.assertNotEqual(self.worker(), original_worker)
         self.assertEqual(self.admin("bot key"), "KEY " + public(5).hex())
+        # A clean stop checkpoints the verified contact. It is available
+        # before the next message, without another companion lookup.
+        restored = self.admin("bot contacts")
+        self.assertIn("Contacts=1/16 observed=0", restored)
+        self.assertIn("lookup=companion recovered=0", restored)
         self.send("!recall camp")
         self.assertIn(b"retained-recovery", self.reply())
         self.assertIn("observed=0", self.admin("bot contacts"))
-        self.assertIn("recovered=1", self.admin("bot contacts"))
+        self.assertIn("lookup=companion recovered=0", self.admin("bot contacts"))
         self.assertEqual(self.authority_hashes(), before)
         self.assertTrue(all(raw[3] == "0100" for raw in modem.controls if raw[2] == 34))
 

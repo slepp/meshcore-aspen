@@ -130,7 +130,9 @@ leaves the service off.
 ### Remote logs and memory checks
 
 Use `state save` to save contacts and native role state before maintenance.
-Read `job` for the result. `reboot` performs the same save before restarting.
+While `job` reports `Saving contacts`, the radio continues handling traffic.
+Wait for `State saved` before disconnecting power. `reboot` performs the
+same save before restarting.
 
 `storage status` reports filesystem space. If saves report an I/O error, make
 an [encrypted backup](../../NODE_BACKUP.md) before running `storage check`
@@ -195,9 +197,25 @@ radio dispatch. Queue data uses PSRAM when available; the control block and
 increment the cumulative `get diagnostics` counters. `stats system` reports
 the reset reason, maximum active loop duration and loop-start gap in
 microseconds, remaining diagnostics stack low-water in bytes and whether the
-queue uses PSRAM. These measurements reset at reboot. Use `stats memory`'s
+queue uses PSRAM. These measurements reset at reboot. Run `stats loop`
+before and after an upload to measure the intervening loop count, peak
+duration, maximum gap and counts of gaps of at least 10 ms and 50 ms.
+Use `stats work` to locate slow work. It reports peak microseconds for
+input and WiFi, management and clocks, native roles, shared rooms, the bot,
+radio service and maintenance (including updates and dashboard publication).
+These peaks may come from different iterations. Each command starts its own
+new interval for all clients. Both leave telemetry counters intact.
+`save_ms` shows the last synchronous save time in milliseconds for the
+repeater, room and companion, in that order. Background writes are excluded.
+Use `stats memory`'s
 minimum free heap and largest block alongside `stats vm` and `stats psram`
 when checking headroom during source updates or HTTPS activity.
+
+To isolate the transfer, read `stats loop` after the RF login and `bulk reserve`,
+then again after the last block and before activation. Login and replay-state
+writes can extend the setup interval. Use a second client to send traces
+through the repeater while testing. Trace times include radio queues, airtime
+and contention on the channel.
 
 ## Administrator workflow
 
@@ -321,6 +339,21 @@ Run `bot contacts` to inspect the 16-slot contact table and the recovered and
 rejected counts. The lookup rechecks the complete public key and native advert
 signature; it does not transmit the saved advert or write another contact cache.
 Recovery scans are limited to one per second and 16 matching candidates.
+
+Aspen shares a signature check across roles that receive the same signed
+advert. Each role keeps its own path and signal data. During bursts the
+node can drop adverts to keep packet space available for other traffic.
+
+The companion and bot start a five-minute save timer when a new contact,
+route change or remote advert arrives. A repeated local advert with the same
+payload updates the live contact immediately and can wait up to an hour for
+a background save. Other changes can bring that deadline forward. No timer
+runs on a clean contact table. Changes during a save go into the next one.
+
+Run `state save` before disconnecting power to include recent changes and check
+`job` for completion. In `bot contacts`, `writes` counts successful bot saves,
+`checkpoint` gives the current interval and `save-ms` measures the last save,
+including time while dispatch continued.
 
 Recovered contacts have no bot-specific route or RF observation. `!neighbors`
 continues to list received signed adverts, not restored contact knowledge.
@@ -553,7 +586,7 @@ These commands work through either authenticated backend:
 | `bot channel-wait [on\|off]` | Read or grant selected-channel follow-up waits; off by default, no authenticated individual sender |
 | `bot mesh` | Applied name, destination count, channel-wait grant and epoch |
 | `bot discovery [status\|on\|off]` | Persist/apply native base telemetry and path-discovery replies for signed contacts; default off, no location/environment or management grant |
-| `bot limits` | Zero command cooldown; worker/I/O bounds; default VM load/init/active limits of 330/50/20 ms; native TX airtime admission |
+| `bot limits` | Zero command cooldown; worker/I/O bounds; default Aspen VM load/init/active limits of 1,000/100/100 ms; native TX airtime admission |
 | `bot contention` | Read-only jitter/suppression counters and its unauthenticated, best-effort semantics |
 | `bot cancel` | Cancel other running commands/events and delayed collectors; admitted effects can have committed; autonomous reminders unchanged |
 
@@ -1081,7 +1114,11 @@ occupied, identify an obsolete principal before using `auth forget KEY`.
 Changing permissions or singleton trust alone does not free a replay slot.
 Session capacity rejection does not consume a timestamp; retry after an
 obsolete session expires or use `auth forget` for an obsolete principal.
-A replay commit/readback failure disables native administration until restart.
+Aspen saves each new replay high-water mark in a background task. It checks
+the saved data before replying to a login or executing the command. While a
+save is in progress, the management radio queues incoming packets and the
+other roles continue processing traffic. A replay commit or readback failure
+disables native administration until restart.
 
 Host-native checks for ACL permissions, all five Management/bot callers,
 legacy records, reboot, revocation and storage failures:
@@ -1753,7 +1790,7 @@ Both transports use these bounded commands:
 | Command after `source` | Result |
 | --- | --- |
 | `begin ID16 SIZE SHA256` | Admit/resume an upload with a 16-hex identifier, 1..`source-bytes` uncompressed bytes (32768 on ESP32) and full SHA-256 |
-| `chunk ID16 INDEX HEX` | Persist the next numbered chunk, at most 48 bytes; return `ACK ID16 next=N` only after readback and progress commit |
+| `chunk ID16 INDEX HEX` | Send up to 48 bytes. A `buffered` suffix reports RAM progress. Plain `ACK ID16 next=N` confirms saved progress |
 | `commit ID16` | Start asynchronous source verification and durable activation; poll `status` for the final result |
 | `status`, `hash` | Deployment generation, selected/previous slots, upload progress, live outcome and full source hash |
 | `metadata`, `api package` | Report the active package schema and the device's Lua runtime, API version and supported metadata capabilities |
@@ -1763,36 +1800,38 @@ Both transports use these bounded commands:
 | `retry` | Retry the verified durable selection; inspect terminal status/live outcome |
 | `cancel` | Cancel a staged upload without changing the active source |
 
-There is one admitted upload. Indexes are sequential; gaps are rejected with the
-required next index. Identical duplicate chunks are acknowledged without
-rewriting; conflicting duplicates fail. Repeating `begin` with the same
-identifier/size/hash resumes after disconnect or reboot. The client retries only
-the same numbered chunk on a timeout, not arbitrary administrative mutations. A
-32 KiB source is 683 chunks (a 4 KiB source is 86); over RF, at one signed
-request per second, that is more than 11 minutes plus airtime. Use the web page
-or an HTTPS package fetch for large sources. No bytecode or compression is
-accepted.
+The CLI and web editor negotiate [bulk transfers](MAST_BETA_PROTOCOL_V1.md#bulk-transfers).
+Each runtime accepts one source upload at a time. The CLI packs up to 144
+bytes per LoRa packet and repairs missing cells. When Aspen advertises
+LZ4 support, the CLI compresses individual Lua and Wasm blocks that save
+at least 16 bytes. The size limit, signature and hash cover the original
+file. Send plain source or a portable Wasm module as usual.
+The CLI learns the route at login or follows [the repeaters you specify](../../tools/hardware/RF_ADMIN.md#choose-a-route).
+The web editor sends up to 3072 bytes per request. The client detects
+older firmware and uses its supported transfer format.
 
-Upload data, fixed staging source and three bounded source slots reside in
-SPIFFS. A single NVS journal atomically records the deployment, previous slot,
-per-slot help and upload progress. A candidate never overwrites the current
-or previous slot. The worker checks size/hash and compiles/initializes Lua
-under the existing VM limits; a copied slot is read back before the journal
-switch. Activation then uses the bot's `stageSourceFile`/`activateStaged`
-hooks. The result distinguishes durable selection from successful live
-activation. Disabled bots can receive a verified durable program without
-starting a bot radio identity; it loads on the next enabled boot.
+Aspen writes 3072 bytes at a time, plus the final remainder, directly to the
+free slot. A worker writes and reads back each bulk block while dispatch
+continues servicing the radio. The durable reply follows the NVS journal
+commit. A 32 KiB source takes 11 application writes. After a disconnect or
+restart, repeat `begin` with the same ID, size and hash. Resume at its
+`next` index. An unfinished RAM block
+expires after two minutes of inactivity. Use `cancel` to release the upload
+before switching to another file.
 
-File copy/readback and Lua validation run on the existing bounded worker,
-not radio dispatch. Copying uses its existing source buffer, at most 256-byte
-SDK operations and a separate 2-second deadline. The source read/hash deadline
-remains 100 ms. Lua loading/compilation has a separate 330 ms aggregate ceiling;
-initialization has a separate 50 ms ceiling, while active invocation and
-one-shot cleanup retain their 20 ms ceilings. Suspended native I/O and RF
-waiting do not consume active execution time; their own deadlines and airtime
-limits still apply. Individual
-SDK calls are not preemptible. A source's byte size alone does not guarantee
-it can compile within the VM budget.
+The active and previous slots remain available during upload. Aspen
+checks the candidate size, SHA-256, package compatibility and VM initialization
+before publication. One journal change selects the new program and makes
+the old selection available for rollback. The running bot takes over the
+validated VM. Restart and explicit retry check the selected file again.
+Rollback validates the previous slot before switching. A routine
+learned-contact checkpoint can wait up to 30 extra seconds during
+deployment. Explicit saves still run.
+
+Poll `status` while `state=pending`, including during automatic live retries.
+Check `hash` when the state reaches `active` or `saved`. A disabled bot loads
+a saved program on its next enabled boot. If activation fails, check which
+program is selected before retrying. The previous VM may still be running.
 
 Bad candidates leave the active program unchanged. Corrupt deployment
 journals or failed boot-time source checks quarantine custom command admission

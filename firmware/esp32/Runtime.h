@@ -40,6 +40,7 @@ bool localTransmitSource(uint8_t slot, uint32_t generation,
 void loop();
 // Dispatch thread only; retains settings and identities.
 bool flushRuntimeState();
+bool runtimeFlushReady();
 const char *runtimeFlushError();
 bool runtimeFlushFailed(const char *affected);
 bool packetSystemSnapshot(packet_engine::SystemInfo &);
@@ -52,6 +53,11 @@ bool diagnosticEvent(const char *message, DiagnosticSubsystem subsystem = Diagno
 bool beginDiagnostics();
 bool diagnosticsCommand(const char *command, char *reply, size_t capacity);
 void diagnosticLoopSample(uint32_t started, uint32_t finished);
+#ifdef ARDUINO_ARCH_ESP32
+enum class DispatchStep { Input, Management, Roles, CloudRoom, Bot, Radio, Maintenance, Count };
+uint32_t measureStep(DispatchStep step, uint32_t start);
+void dispatchCounters(uint32_t &peak, uint32_t &gap, uint32_t &slow, uint32_t &stalled);
+#endif
 void observerStatistics(char *reply, size_t capacity);
 bool observerToken(const char *audience, char *output, size_t capacity, char *error, size_t errorCapacity);
 bool sharedRadioReadCommand(const LocalRadio &radio, const char *command, char *reply, size_t capacity);

@@ -714,11 +714,10 @@ boot; owner `source status` reports the durable journal revision. Modules have
 continuation pages. This is one cooperating Lua namespace,
 not a separate VM or private storage namespace per command.
 
-`!neighbors [1..16]` pages through actual cached signed adverts: display name,
-public-key prefix, advert observation age, received path width/hops, cached
-return-route width/hops and last-hop RF measurement when available. These are
-observations, not a live adjacency scan or a claim that the cached route still
-works. `node.neighbors(page)` yields a bounded dispatcher-produced report;
+`!neighbors [1..16]` lists signed adverts heard over RF, newest first, followed
+by local reflections. Each page shows the name, public-key prefix, age, hops,
+cached return route and last-hop RF measurement when available. A stored
+route can go stale. `node.neighbors(page)` yields a report from the dispatcher and
 the VM never reads the live contact cache. `node.plugins(page)` returns the
 copied active manifest metadata.
 
@@ -1329,8 +1328,9 @@ as an automatic migration.
 Use [BOT_DEVELOPMENT.md](BOT_DEVELOPMENT.md) for package creation, optional
 signatures, the Make workflow and host replay. `source metadata` and
 `source api` provide the current active contract to the authenticated CLI.
-Package bytes continue over the existing resumable RF/web source transfer;
-there is no archive, decompressor or per-handler VM.
+The uploader can compress individual blocks of the package on LoRa.
+The storage slot holds the original bytes for validation and restart.
+Lua files in a source set share one VM.
 
 Message and path capacities come from the pinned native headers and
 `Mesh::createDatagram` admission rule: 184 payload bytes minus MAC/padding
@@ -1426,7 +1426,7 @@ does not grant longer-running commands or additional I/O authority.
 
 | Stage | Default bound / accounting |
 | --- | --- |
-| Download, upload and source-file copy | Transport/storage deadlines, outside the VM phase counters |
+| Download, upload and source-file verification | Transport/storage deadlines, outside the VM phase counters |
 | Compile/load installed source | One second aggregate; `loadUs`; compact profiles use 330 ms for installed sources |
 | Initialize declarations, modules and source state | 100 ms aggregate (50 ms compact); `initUs` |
 | Invoke cached handlers and resume runnable work | 100 ms cumulative per command (20 ms compact); `invokeUs`; no recompile |
@@ -3001,25 +3001,20 @@ starts independently of all selectable roles and remains addressable when
 the bot is disabled. Loading/compiling/activating bot source does not require
 repeater, room or companion roles to be enabled.
 
-The beta RF adapter reuses native `ANON_REQ` login (trusted full-key
-ACL or administrator password), followed by encrypted `TXT_MSG` CLI framing.
-`meshcore_py` can send the CLI text unchanged. Native MeshCore has no arbitrary
-file-chunk transfer or compression, and `PAYLOAD_TYPE_MULTIPART` is ACK-only;
-do not repurpose it for script chunks. With a 184-byte packet payload,
-practical CLI text is approximately 162 bytes **before transfer metadata**.
-Longer scripts use the bounded numbered-chunk extension in the opt-in beta
-management backend, which RF and web share. Existing signed role-selection
-and status/receipt behavior is preserved. The underlying bot hooks remain
-transport-independent and are not themselves authorization boundaries.
+The RF adapter uses native `ANON_REQ` login and encrypted `TXT_MSG`
+commands. Aspen's [bulk protocol](../esp32/MAST_BETA_PROTOCOL_V1.md#bulk-transfers)
+adds packed binary parts and optional per-window LZ4 compression for source
+uploads. The transport expands each compressed block and verifies its hash
+before writing the original bytes. Web uploads and older numbered chunks
+share the same source buffer and journal.
 
 The transport-independent hook sequence is:
 
-1. Authenticate/authorize the operation, bind target/generation/hash, enforce
-   upload limits and finish writing **uncompressed** source to SPIFFS
-   `BotStagedSourcePath` (`/command-bot/staged.lua`). Flush and close the file;
-   keep it immutable until staging completes.
-2. Call `stageSourceFile(expectedSize, expectedSha256)`, supplying the exact
-   uncompressed byte count and 32-byte SHA-256 from authenticated metadata.
+1. Authenticate the operation, check the target and generation, and write the
+   uncompressed source to the free deployment slot. Keep the file immutable
+   until validation and publication finish.
+2. Call `stageSourceFile(size, sha256, publication, path)` with a path from
+   `botSourceSlot(wasm, slot)` and the expected 32-byte digest.
    This enqueues the file read and compile/init validation on the bot worker.
    Call `pollSourceResult(result)` after `loop()` reports completion; its
    operation is `StageFile`, with `sourceReadMs` separate from VM timing.
@@ -3028,23 +3023,24 @@ The transport-independent hook sequence is:
    admitted staging job invalidates any earlier candidate; it does not replace
    the active source.
 
-The loader only opens that fixed path, read-only, on the existing mounted
-SPIFFS. It never mounts/formats storage, writes files, or selects arbitrary
-paths. It checks 1..4,096 bytes and the exact file size before reading, uses
-at most 256-byte reads into the existing staging buffer, checks EOF and the
-digest, and rejects incomplete reads, changed content, growth, and late
-results. A separate 100 ms source-read deadline covers opening, reading,
-closing and hashing; individual SDK filesystem calls are not preemptible.
-Compilation then uses the same independent phase budgets as RAM staging:
-one-second aggregate load (330 ms on compact profiles) followed by at most 100 ms initialization (50 ms compact); retained
-teardown runs no script finalizers.
-Activation uses the verified RAM snapshot, so subsequent file edits/removal
-cannot change its code. Filesystem access is never exposed to Lua.
+The loader accepts the three Lua and three Wasm slot paths and the local
+runner's fixed `BotStagedSourcePath`. It opens files read-only, checks the
+advertised limit and exact size, reads at most 1,024 bytes at a time and verifies
+EOF and SHA-256. Aspen allows 500 ms between successful reads and two
+seconds from open through hashing. Compact profiles allow 100 ms in total.
+A blocking SDK call can return late.
+For retained Lua, source framing, compilation and declaration checks use
+the aggregate one-second load budget (330 ms on compact profiles). Lua
+chunks and module initializers share 100 ms (50 ms on compact profiles).
+Teardown runs no script finalizers.
 
-`stageSource(source, length)` remains available for trusted in-memory callers.
-Neither entry point accepts a codec parameter or performs decompression.
-Codec bytes never request decompression; only bytes that pass normal Lua
-text-only validation can proceed.
+For live deployment, Aspen validates in a separate worker while the old
+program keeps running. It reserves the command namespace against the
+other runtime, commits the selection, then transfers the initialized
+candidate to the command worker under the same reservation. The worker
+assigns a fresh runtime generation and swaps sessions between requests.
+Startup and explicit reload use the file loader. Trusted in-memory callers
+can still use `stageSource(source, length)` with uncompressed bytes.
 
 Calls are dispatch-thread-only and reject busy/invalid requests explicitly.
 Do not invoke them directly from an HTTP callback, treat a staging return as
@@ -3102,14 +3098,16 @@ pending repeater request. Its ten-second response timer starts when the probe is
 A second waiting command receives a busy reply. Cancelling the command or
 revoking its radio permission while it waits prevents its probe.
 
-On Aspen, the companion keeps the latest signed advert for each of its bounded
-contact slots in PSRAM and exports it immediately. It checkpoints pending
-adverts and contact metadata after five minutes from the first change, with a
-five-minute retry after a failed write. A controlled flush writes adverts before
+On Aspen, the companion keeps each contact’s latest signed advert in PSRAM
+and exports it immediately. The companion and bot save new contacts, remote
+adverts and route changes five minutes after the first change. Repeated
+local adverts with identical payloads can wait up to an hour. Later updates
+can shorten the wait. A clean table needs no write. After a failed write the
+node retries in five minutes. A controlled flush writes adverts before
 metadata. Previous files remain available during publication; completed advert
 writes remove their temporary previous copy. Existing raw advert files and
 legacy contact records remain readable after an application rollback.
 
-Pine's separate companion store uses its existing journal with the same
+Pine's separate companion store uses its existing journal with a
 five-minute checkpoint interval. Host Base roles retain their existing host
 storage policy.

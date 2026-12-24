@@ -125,6 +125,14 @@ Retain the seed and the client's adjacent `.clock` timestamp file; its directory
 must be writable. Use one active client per seed so concurrent clients do not
 compete for the same replay state. Keep both files private and out of commits.
 
+### Choose a route
+
+Leave out `--via` to learn a route at login. To use specific repeaters, add
+`--via a1b2c3` or `--via a1b2c3,d4e5f6` before the command. List public key
+prefixes from the gateway towards the mast. Use the same width throughout
+(one, two or three bytes per hop). The client sends the reverse route for
+replies and waits for the last hop before accepting a command result.
+
 ### Upload the greeting
 
 1. **Read capabilities and export before changing anything.** Substitute your
@@ -208,10 +216,32 @@ restart; reverting code does not undo data changes or packets already sent.
 
 ## What happens on the radio
 
-The uploader logs in, sends `source begin`, numbered `source chunk` commands,
-then `source commit`, and reads status/hash. A **durable chunk ACK** acknowledges
-readback and saved progress, not merely reception of a native packet.
-Commit acceptance starts asynchronous verification; it is not activation.
+The uploader checks `bulk api` after `source begin`. Each encrypted packet
+can carry three 48-byte cells. On direct links the client queues up to
+eight packets before requesting a reply. On repeated routes it listens
+for each forward. It pauses after each packet when the typical forward
+takes at least 250 ms or the client is repairing a window. Faster routes
+can send pairs. If another data frame arrives during a pause, the client
+leaves time for a reply. Allow extra time on busy routes.
+The client normally asks for a receipt after up to 64 cells. It cuts
+that window to 32 when at least half the cells are missing and returns
+to 64 after a clean window. Only the mast's reply confirms delivery.
+
+On radios with LZ4 support, the client compresses each Lua or Wasm block
+independently when it saves at least 16 bytes. Send the original file.
+The client keeps the original size and SHA-256, including for named Lua
+sets and signed packages. On radios with timestamp reservations, keep
+the adjacent `.clock` file with the seed. A reconnect skips unused
+timestamps so the node can reject old requests after a restart.
+
+If packets go missing, the client sends the requested cells again. A digest
+mismatch repeats that window. Aspen verifies the block before saving progress
+in steps of 3,072 bytes and one final remainder. After `source commit`, the
+client waits for activation and checks the selected hash.
+
+With a companion console or older firmware, send numbered chunks. A
+`buffered` suffix means the bytes are in RAM. After a disconnect, repeat
+`source begin` and resume from its saved index.
 
 For understanding the wire commands, this fixture is the **whole 144-byte
 `hello.lua` above**, not a named source bundle. **Do not send this raw commit <!-- copy-check: allow contrast -- The raw example replaces the full program set. -->
@@ -224,9 +254,9 @@ size/hash. The fixture's SHA-256 is
 source begin aff977000622bb04 144 aff977000622bb048a971afd190e1c4bfd4ec5f00447d62311e2185e8cecbcf5
 ACK aff977000622bb04 next=0
 source chunk aff977000622bb04 0 66756e6374696f6e2068656c6c6f286e616d65290a202072657475726e202248656c6c6f2022202e2e206e616d650a65
-ACK aff977000622bb04 next=1
+ACK aff977000622bb04 next=1 buffered
 source chunk aff977000622bb04 1 6e640a636f6d6d616e64282268656c6c6f222c20226e616d653a737472696e673a3332222c202247726565742061206e
-ACK aff977000622bb04 next=2
+ACK aff977000622bb04 next=2 buffered
 source chunk aff977000622bb04 2 616d65222c0a20202020202020202268656c6c6f222c20227075626c6963222c20222168656c6c6f206d65736822290a
 ACK aff977000622bb04 next=3
 source commit aff977000622bb04

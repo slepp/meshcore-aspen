@@ -225,9 +225,8 @@ source wasm remove
 
 Lua keeps its existing `source ...` commands and deployment journal. Wasm
 uses a separate `wasm-source` journal and three separate SPIFFS package
-slots. SHA256 checks, numbered durable chunks, staging, validation, readback,
-activation and rollback use the existing installer. Shared staging is
-serialized between runtimes. Updating a runtime cancels outstanding jobs
+slots. Each upload writes verified blocks to its free slot. Validation and
+publication run one runtime at a time. Updating a runtime cancels outstanding jobs
 in both runtimes to fence the shared native I/O generation, but retains
 the other runtime's VM and durable data. Conflicting command names are
 rejected. Removal does not erase KV, timers or reminders.
@@ -480,7 +479,7 @@ explicit retry or `source cancel` / `source wasm cancel`.
 If either runtime has a saved source that has not activated, apply or remove
 that source before installing into the other runtime.
 Use `source retry` for Lua recovery and `source wasm retry` for Wasm recovery.
-Lua retry is refused while Wasm is copying, publishing or awaiting recovery,
+Lua retry is refused while Wasm is validating, publishing or awaiting recovery,
 before changing staging or command admission. A refused live staging/removal
 attempt keeps the saved selection and tries again at most three times, with
 1-, 2- and 3-second delays. After those retries, status names the selected
@@ -490,15 +489,14 @@ reservation until Wasm recovery or removal succeeds.
 The integration suite rejects conflicts in both directions, then restarts
 and verifies the original commands and custom state. It also checks both
 rollback directions, bundled/remove behavior and reserved builtin names.
-Recovery schedules pause actual file writes before publication and during a
-reserved live copy, then check that a refused Lua retry changes neither
-journal, staging bytes nor admission. They also exhaust live-copy retries,
-hold a native cold-staging result, and run a 30-second native packet collector
+Recovery tests pause slot reads during validation and live loading, then
+check both journals and admission after a refused Lua retry. They also
+exhaust live-load retries, hold a native cold-staging result, and run a 30-second native packet collector
 to check bounded staging/removal refusal and recovery without restarting.
 The native replay directives `@source-now` and `@staging` respectively skip
 the normal post-command pump and report staging byte count/SHA256 and command
 readiness.
-`@fault source-copy-pause`, `source-live-pause`, `source-copy-wait`,
+`@fault source-read-pause`, `source-live-pause`, `source-read-wait`,
 `source-live-read` and `source-result-held` control these test schedules;
 `@fault off` releases them. These controls exist only in the host test runner.
 `bot-wasm-worker-test` runs the
