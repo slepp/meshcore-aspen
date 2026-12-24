@@ -1282,13 +1282,97 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
         first = mast_cli.kiss(b"\x02\x81" + route[4:] + payload)
         forwarded = mast_cli.kiss(b"\x02\x80" + payload)
         client.connection.recv.side_effect = [mast_cli.kiss(packet) + first, forwarded[:4], forwarded[4:]]
-        client.wait_for_forward(packet, route)
+        self.assertTrue(client.wait_for_forward(packet, route))
         self.assertEqual(client.connection.recv.call_count, 3)
         client.connection.recv.side_effect = socket.timeout
-        client.wait_for_forward(packet, route)
+        self.assertFalse(client.wait_for_forward(packet, route))
         self.assertEqual(client.connection.recv.call_count, 4)
         client.wait_for_forward(b"\x02\x80" + payload, b"\x80")
         self.assertEqual(client.connection.recv.call_count, 4)
+
+    def test_routed_upload_yields_and_regrows_without_moving_flash_boundaries(self):
+        payload = bytes(range(256)) * 36
+        identifier = hashlib.sha256(payload).hexdigest()[:16]
+        headers, runs, pauses, receipts = [], [], [], []
+
+        class Radio(mast_cli.NativeClient):
+            path = mast_cli.relay_path("123456")
+
+            def __init__(self):
+                pass
+
+            def exchange(self, text, *, part=False):
+                if text == "bulk api":
+                    return mast_cli.PACKED_API
+                if part:
+                    runs.append(text[10:])
+                    self.forward_samples.append(.12)
+                    return True
+                _, _, _, base, size, digest = text.split()
+                base, size = int(base), int(size)
+                headers.append((base, size, b"".join(runs)))
+                runs.clear()
+                if len(headers) == 1:
+                    return f"MISS {digest[:16]} 00000000ffffffff"
+                end = base + size // 48
+                return f"ACK {identifier} next={end}" + (" buffered" if end % 64 else "")
+
+        with patch.object(Radio, "yield_to_traffic", side_effect=lambda *_: pauses.append((len(headers), len(runs)))):
+            mast_cli.transfer(Radio(), "source", identifier, payload, 0, receipts.append)
+        self.assertEqual(headers, [(0, 3072, payload[:3072]), (0, 3072, payload[:1536]),
+                                   (64, 1536, payload[3072:4608]), (96, 1536, payload[4608:6144]),
+                                   (128, 3072, payload[6144:])])
+        self.assertEqual(receipts, [f"Durable chunk {n}/192" for n in (64, 128, 192)])
+        self.assertIn((0, 2), pauses)
+        self.assertNotIn((0, 1), pauses)
+        self.assertIn((1, 1), pauses)
+        self.assertIn((2, 1), pauses)
+        self.assertNotIn((4, 1), pauses)
+
+    def test_relay_silence_adds_bounded_backoff_and_a_forward_resets_it(self):
+        radio = MagicMock(forward_samples=deque([.12] * 8))
+        pacing = mast_cli.RelayPacing()
+        sleep = radio.yield_to_traffic
+        with patch.object(mast_cli.secrets, "randbelow", return_value=150):
+            for _ in range(2):
+                pacing.yield_channel(radio, True)
+            fast = sleep.call_args.args[0]
+            radio.forward_samples.extend([.7] * 8)
+            for _ in range(2):
+                pacing.yield_channel(radio, True)
+            self.assertGreater(sleep.call_args.args[0], fast)
+            radio.forward_samples.extend([.12] * 8)
+            sleep.reset_mock()
+            pacing.yield_channel(radio, False)
+            sleep.assert_not_called()
+            pacing.yield_channel(radio, False)
+            short = sleep.call_args.args[0]
+            pacing.yield_channel(radio, False)
+            self.assertGreater(sleep.call_args.args[0], short)
+            radio.forward_samples.extend([3.] * 8)
+            pacing.yield_channel(radio, False)
+            self.assertLessEqual(sleep.call_args.args[0], 2)
+            sleep.reset_mock()
+            pacing.yield_channel(radio, True)
+            pacing.yield_channel(radio, False)
+            sleep.assert_not_called()
+
+    def test_yield_extends_only_for_kiss_data_and_limits_continuous_traffic(self):
+        radio = mast_cli.NativeClient.__new__(mast_cli.NativeClient)
+        radio.connection = MagicMock()
+        radio.connection.recv.side_effect = [b"\xc0\x06\xf8\x01\xc0", b"\xc0", b"\x00abc\xc0",
+                                             b"\xc0\x00abc\xc0", b"\xc0\x00abc\xc0"]
+        with patch.object(mast_cli.time, "monotonic",
+                          side_effect=[0, 0, .1, .2, .29, .3, .48, .5, .65, .71]):
+            radio.yield_to_traffic(.3, .2)
+        delays = [call.args[0] for call in radio.connection.settimeout.call_args_list]
+        self.assertEqual(delays.pop(), radio.connection.gettimeout.return_value)
+        self.assertEqual(len(delays), 5)
+        for actual, expected in zip(delays, [.3, .2, .1, .19, .18]):
+            self.assertAlmostEqual(actual, expected)
+        radio.connection.recv.side_effect = [b""]
+        with self.assertRaisesRegex(ValueError, "disconnected"):
+            radio.yield_to_traffic(.3, .2)
 
     def test_lost_block_reply_checks_durable_uncompressed_cursor(self):
         payload = b"x" * 3072
@@ -1298,8 +1382,11 @@ WIFI_PASSWORD="fixture-password" # synthetic unit-test value
             radio.exchange = MagicMock()
             radio.command = MagicMock(side_effect=[
                 TimeoutError(), f"gen=1 upload={identifier} next=64/65 state=active; uploading"])
+            pacing = mast_cli.RelayPacing()
             reply = mast_cli.bulk_window(radio, kind, identifier, 0, payload, packed=True,
-                                         compressed=mast_cli.lz4_block(payload), source_cells=65)
+                                         compressed=mast_cli.lz4_block(payload), source_cells=65,
+                                         pacing=pacing)
+            self.assertEqual(pacing.cells, 64)
             self.assertEqual(reply, f"ACK {identifier} next=64")
             self.assertEqual(radio.exchange.call_count, 1)
             self.assertEqual(radio.command.call_args.args, (command,))

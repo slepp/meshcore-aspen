@@ -294,6 +294,19 @@ of this block. `ID` is the original upload ID. Use `lua`, `wasm`, `packet0`,
   plus 50 ms, with a minimum of 350 ms and a maximum of four seconds.
   A missed forward contributes no timing sample. Only the receiver’s bitmap
   determines which cells to resend.
+* On a repeated route the uploader leaves a gap after each pair of packets.
+  It varies the gap with recent relay delays and adds jitter to avoid
+  synchronizing with periodic traffic. A missed forward already incurs the
+  forward timeout. Consecutive misses add backoff. If the gateway reports
+  other KISS data during the gap, the client allows an extra 180–500 ms
+  for a reply. The pause ends after at most two seconds, even on a busy
+  channel. Modem status frames do not extend it.
+* During repair the uploader yields after each packet. A bitmap missing
+  at least half the window, a full resend or an unresolved receipt timeout
+  limits the next window to 32 cells. One clean window restores the 64-cell
+  limit. The current window keeps its original base, length and digest
+  through all repairs. A smaller window can end with a buffered receipt
+  inside a 3,072-byte flash block.
 * With `lz4=1`, a Lua or Wasm window can use
   `bulk KIND ID BASE SIZE HASH lz4=RAW`. Send one independent LZ4 block
   without a frame header, size prefix or dictionary. Here `SIZE` counts

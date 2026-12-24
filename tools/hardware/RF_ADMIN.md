@@ -219,8 +219,12 @@ restart; reverting code does not undo data changes or packets already sent.
 The uploader checks `bulk api` after `source begin`. Each encrypted packet
 can carry three 48-byte cells. On direct links the client queues up to
 eight packets before requesting a reply. On repeated routes it listens
-for nearby repeaters before sending the next packet and asks for a receipt
-after up to 64 cells. Only the mast's reply confirms delivery.
+for each forward and pauses after at most two packets. If another data
+frame arrives during the pause, the client leaves time for a reply.
+During repairs it pauses after each packet. Allow extra time on busy routes.
+The client normally asks for a receipt after up to 64 cells. It cuts
+that window to 32 when at least half the cells are missing and returns
+to 64 after a clean window. Only the mast's reply confirms delivery.
 
 On radios with LZ4 support, the client compresses each Lua or Wasm block
 independently when it saves at least 16 bytes. Send the original file.

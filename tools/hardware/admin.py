@@ -230,7 +230,7 @@ class NativeClient:
             try:
                 data = self.connection.recv(512)
             except socket.timeout:
-                return
+                return False
             if not data:
                 raise ValueError("KISS gateway disconnected during upload")
             tail += data
@@ -243,8 +243,32 @@ class NativeClient:
                     if len(samples) >= 4:
                         typical = sorted(samples)[(3 * len(samples) - 1) // 4]
                         self.forward_wait = max(.35, min(4., 1.5 * typical + .05))
-                return
+                return True
             tail = tail[-len(forwarded):]
+        return False
+
+    def yield_to_traffic(self, delay, quiet):
+        # Only between unacknowledged parts. Give other KISS data frames
+        # time for a reply, ignoring modem indications and bounding busy airtime.
+        start = time.monotonic()
+        deadline = start + delay
+        limit = start + min(2., delay + 2 * quiet)
+        tail = b""
+        timeout = self.connection.gettimeout()
+        try:
+            while (left := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(left)
+                try:
+                    data = self.connection.recv(512)
+                except socket.timeout:
+                    return
+                if not data:
+                    raise ValueError("KISS gateway disconnected during upload")
+                if b"\xc0\x00" in tail + data:
+                    deadline = min(limit, max(deadline, time.monotonic() + quiet))
+                tail = data[-1:]
+        finally:
+            self.connection.settimeout(timeout)
 
     def exchange(self, text, login=False, room=False, *, part=False):
         self.timestamp = max(self.timestamp + 1, int(time.time()))
@@ -287,8 +311,7 @@ class NativeClient:
             raise ValueError("Native packet capacity exceeded")
         self.connection.sendall(kiss(packet))
         if part:
-            self.wait_for_forward(packet, route)
-            return
+            return self.wait_for_forward(packet, route)
         deadline = time.monotonic() + self.timeout
         attempts = 0
         retry_limit = 2 if getattr(self, "retry_commands", True) else 0
@@ -649,7 +672,53 @@ def lz4_block(data):
     return bytes(out)
 
 
-def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None, source_cells=None):
+class RelayPacing:
+    """Pace routed bursts independently of the receiver's durable cursor."""
+
+    def __init__(self):
+        self.cells = 64
+        self.repair = False
+        self.burst = 0
+        self.unheard = 0
+
+    def backoff(self, missing, count):
+        self.repair = True
+        self.burst = 0
+        if 2 * missing >= count:
+            self.cells = 32
+
+    def accepted(self):
+        if not self.repair:
+            self.cells = 64
+        self.repair = False
+        self.burst = 0
+
+    def yield_channel(self, client, forwarded):
+        if forwarded is None:
+            return
+        self.unheard = 0 if forwarded else min(3, self.unheard + 1)
+        # Every part already waits for its forward. Yield after a pair on
+        # clean routes and after every part during recovery.
+        self.burst += 1
+        if self.burst < 2 and forwarded and not self.repair and self.cells == 64:
+            return
+        self.burst = 0
+        samples = sorted(client.forward_samples)
+        typical = samples[len(samples) // 2] if samples else .15
+        gap = min(.8, max(.28, typical * 1.6))
+        gap *= 1.4 if self.repair or self.cells < 64 else 2
+        if self.unheard:
+            # The forward timeout already provided one pause. Repeated
+            # silence can mean a busy relay, even on a fast local PHY.
+            gap *= self.unheard - 1
+        # Vary the phase against periodic adverts and other uploaders.
+        if gap:
+            client.yield_to_traffic(min(2., gap * (.85 + secrets.randbelow(301) / 1000)),
+                                    min(.5, max(.18, typical * 1.5)))
+
+
+def bulk_window(client, kind, identifier, base, payload, *, packed=False, compressed=None, source_cells=None,
+                pacing=None):
     """Only the numbered bytes are repeatable. Never retry a publication."""
     digest = hashlib.sha256(payload).hexdigest()
     following = base + (len(payload) + CHUNK - 1) // CHUNK
@@ -675,10 +744,11 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
                     while packed and run < 3 and todo & (1 << (i + run)):
                         run += 1
                     data = payload[i * CHUNK:(i + run) * CHUNK]
-                    if packed:
-                        client.exchange(bytes.fromhex(digest[:16]) + bytes((i, len(data))) + data, part=True)
-                    else:
-                        client.exchange(f"part {digest[:16]} {i} {data.hex()}", part=True)
+                    part = (bytes.fromhex(digest[:16]) + bytes((i, len(data))) + data if packed else
+                            f"part {digest[:16]} {i} {data.hex()}")
+                    forwarded = client.exchange(part, part=True)
+                    if pacing:
+                        pacing.yield_channel(client, forwarded)
                     todo &= ~(((1 << run) - 1) << i)
                 reply = client.command(header)
             else:
@@ -707,10 +777,14 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
                         raise ValueError("Source upload advanced beyond the expected block")
             if attempt == 9 or not remaining:
                 raise
+            if pacing:
+                pacing.backoff(count, count)
             # Probe a radio window before sending any parts again.
             missing = 0
             continue
         if reply == f"RESEND {digest[:16]}":
+            if pacing:
+                pacing.backoff(count, count)
             missing = full
             continue
         match = re.fullmatch(r"MISS " + digest[:16] + r" ([0-9a-f]{16})", reply)
@@ -718,6 +792,8 @@ def bulk_window(client, kind, identifier, base, payload, *, packed=False, compre
             missing = int(match[1], 16)
             if not 0 < missing <= full:
                 raise ValueError("Invalid missing-cell bitmap")
+            if pacing:
+                pacing.backoff(missing.bit_count(), count)
             if missing.bit_count() < best:
                 best, remaining = missing.bit_count(), 5
             continue
@@ -753,11 +829,14 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
     # transmitter yields to each forwarder and can span a storage block.
     path = getattr(transport, "path", None) if radio else None
     cells = 64 if bulk else 1
-    if bulk and radio and not (path and path[0] & 63):
+    pacing = RelayPacing() if bulk and path and path[0] & 63 else None
+    if bulk and radio and not pacing:
         cells = 24 if packed else 8
     count = (len(payload) + CHUNK - 1) // CHUNK
     offset = received
     while offset < len(payload):
+        if pacing:
+            cells = pacing.cells
         boundary = (offset // 3072 + 1) * 3072
         data = payload[offset:min(offset + cells * CHUNK, boundary)]
         compressed = None
@@ -774,7 +853,10 @@ def transfer(client, prefix, identifier, payload, received, progress=None):
         end = offset + len(data)
         if bulk:
             response = bulk_window(transport, kind, identifier, index, data, packed=packed,
-                                   compressed=compressed, source_cells=count if prefix == "source" else None)
+                                   compressed=compressed, source_cells=count if prefix == "source" else None,
+                                   pacing=pacing)
+            if pacing:
+                pacing.accepted()
         else:
             command = f"{prefix} chunk {identifier} {index} {data.hex()}"
             for attempt in range(3):
