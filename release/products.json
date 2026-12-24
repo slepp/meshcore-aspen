@@ -9,7 +9,7 @@
     "companion_protocol": 14
   },
   "products": {
-    "aspen": {"version": "0.1.25"},
+    "aspen": {"version": "0.1.26"},
     "birch": {"version": "0.1.7"},
     "pine": {"version": "0.1.7"},
     "willow": {"version": "0.0.15"}

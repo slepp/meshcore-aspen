@@ -12,13 +12,13 @@ and flash its private combined image with the MeshCore flasher. This first
 install erases the board. For setup without the website, use
 [offline USB first-boot setup](PUBLIC_SETUP.md). Both routes supply a private
 per-node setup record; application-only updates keep its configuration.
-The [published Aspen bundle](https://github.com/slepp/meshcore-aspen/releases/tag/aspen-v0.1.16)
+The [published Aspen bundle](https://github.com/slepp/meshcore-aspen/releases/tag/aspen-v0.1.26)
 requires that setup before roles,
 identities, administration or OTA can start. A private image with compiled
 credentials uses the separate source-build procedure below.
 
-New source builds use the **Aspen 0.1.25** product version, based on MeshCore
-1.19.0. `ver` and companion device information report `aspen-0.1.25`,
+New source builds use the **Aspen 0.1.26** product version, based on MeshCore
+1.19.0. `ver` and companion device information report `aspen-0.1.26`,
 independently of saved device/role names,
 keys and enabled services. Start administration with `help`, `help wifi` and
 `get owner.info`; see the [app endpoint guide](../shared/ANDROID.md#choose-the-endpoint-for-app-settings).
