@@ -50,8 +50,8 @@ def documents(output, allow_login_failure=False):
 
 def run_cli(label, lines, timeout=60, channel_info=False, private_script=False,
             allow_login_failure=False):
-    if not device_port().is_symlink() or device_port().resolve().name == "ttyACM0":
-        raise ValueError("Isolated stock-peer by-id mapping unavailable")
+    if not device_port().is_symlink():
+        raise ValueError("Set companion_port to the board's stable /dev/serial/by-id path")
     executable = shutil.which("meshcli")
     if not executable:
         raise ValueError("Install/use an existing meshcore-cli; no private RF framing substitute")
@@ -182,13 +182,15 @@ def configure(public=False, field=False, preserve_identity=False, name=None):
     contacts = [f"add_contact {bot} 1 beta-bot"]
     if not public:
         contacts.insert(0, f"add_contact {management} 2 beta-mast")
-    frequency, bandwidth = (910.525, 62.5) if field else (912.525, 250)
+    frequency, bandwidth, sf, cr, power = inventory_value(
+        "commissioning_profile" if field else "active_profile")
+    frequency, bandwidth = frequency / 1e6, bandwidth / 1e3
     run_cli(label + "configure", [
         *identity_commands,
         "set name " + shlex.quote(name or ("stock-public-fixture" if public else "stock-beta-fixture")),
         "set path_hash_mode 2",
-        f"set radio {frequency},{bandwidth},7,5",
-        "set tx 2",
+        f"set radio {frequency:g},{bandwidth:g},{sf},{cr}",
+        f"set tx {power}",
         "clock sync",
         *contacts,
         *(["reset_path beta-mast"] if not public else []),
@@ -203,8 +205,8 @@ def configure(public=False, field=False, preserve_identity=False, name=None):
         raise ValueError("Stock peer three-byte originated paths not confirmed")
     actual = info[-1]
     if (actual.get("radio_freq") != frequency or actual.get("radio_bw") != bandwidth or
-            actual.get("radio_sf") != 7 or actual.get("radio_cr") != 5 or
-            actual.get("tx_power") != 2):
+            actual.get("radio_sf") != sf or actual.get("radio_cr") != cr or
+            actual.get("tx_power") != power):
         raise ValueError(f"Stock peer PHY readback mismatch: {actual}")
     clocks = values_with(readback, "time")
     if not clocks or abs(clocks[-1]["time"] - int(time.time())) > 120:
@@ -380,7 +382,7 @@ def main():
     evidence = {"stock_companion": "1.19.0", "management_key": management, "owner_key": owner_key,
                 "bot_key": bot, "source_sha256": digest, "chunks": total,
                 "messages": messages, "status_tag": initial_tag,
-                "scope": "Unmodified meshcli -> stock USB companion -> 912.525 MHz LoRa -> beta mast"}
+                "scope": "Unmodified meshcli -> stock USB companion -> LoRa -> beta mast"}
     (DIRECTORY / "results.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print(f"PASS stock MeshCore 1.19.0 owner OTA: both logins, controls, {total} durable source chunks, Lua reply and rollback")
     if args.local_relay:

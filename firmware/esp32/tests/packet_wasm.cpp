@@ -313,22 +313,22 @@ static void repeater_snr() {
     maxFuel = std::max(maxFuel, engine.stats().instructions);
   };
   mp_report report{};
-  for (unsigned flags = 0; flags < 4; ++flags) receive(0xd12600, 4, 3, flags ? 1 : 2, flags);
+  for (unsigned flags = 0; flags < 4; ++flags) receive(0xd1c3d4, 4, 3, flags ? 1 : 2, flags);
   assert(!host.reports.read(0, report));
   std::vector<int> samples;
-  for (int value : {-12, 4, 20, 36}) { receive(0xd12600, value); samples.push_back(value); }
-  assert(host.reports.read(0, report) && report.row_count == 1 && !strcmp(report.rows[0].label, "D12600"));
+  for (int value : {-12, 4, 20, 36}) { receive(0xd1c3d4, value); samples.push_back(value); }
+  assert(host.reports.read(0, report) && report.row_count == 1 && !strcmp(report.rows[0].label, "D1C3D4"));
   assert(report.rows[0].values[0] == 4 && report.rows[0].values[2] == 3 && report.rows[0].values[3] == 9 && report.rows[0].values[4] == -85);
-  for (unsigned i = 0; i < 300; ++i) { int value = int(i % 80) - 40; samples.push_back(value); receive(0xd12600, value); }
+  for (unsigned i = 0; i < 300; ++i) { int value = int(i % 80) - 40; samples.push_back(value); receive(0xd1c3d4, value); }
   samples.erase(samples.begin(), samples.end() - 256);
   double sum = 0; for (int value : samples) sum += value;
   std::sort(samples.begin(), samples.end());
   assert(host.reports.read(0, report) && report.rows[0].values[0] == 256 && report.rows[0].values[1] == 304);
   assert(report.rows[0].values[2] == sum / 1024 && report.rows[0].values[3] == samples[(256 * 95 + 99) / 100 - 1] / 4.0);
   receive(0xeeeeee, 127); receive(0xeeeeed, -128);
-  receive(0xd1, 8, 1); receive(0xd126, 12, 2, 0);
+  receive(0xd1, 8, 1); receive(0xd1c3, 12, 2, 0);
   for (unsigned i = 0; i < 24; ++i) for (unsigned j = 0; j < 256 + i; ++j) receive(0x100000 + i, int(j % 80) - 40);
-  assert(host.reports.read(0, report) && report.row_count == 16 && !strcmp(report.rows[0].label, "D12600"));
+  assert(host.reports.read(0, report) && report.row_count == 16 && !strcmp(report.rows[0].label, "D1C3D4"));
   for (unsigned i = 1; i < report.row_count; ++i) assert(report.rows[i-1].values[1] >= report.rows[i].values[1]);
   std::ifstream input("../runtime/plugins/examples/snr.lua"); assert(input);
   const std::string plugin{std::istreambuf_iterator<char>(input), {}};
@@ -348,19 +348,19 @@ static void repeater_snr() {
     return std::string(result.action.text);
   };
   assert(signalCommand("!snr", report).find("RSSI avg dBm") != std::string::npos);
-  const auto detail = signalCommand("!snr D12600", report);
+  const auto detail = signalCommand("!snr D1C3D4", report);
   assert(detail.find("samples 256/256") != std::string::npos && detail.find("RSSI") != std::string::npos);
-  for (const char *command : {"!snr d1", "!snr D1", "!snr d1260", "!rssi d12600"})
+  for (const char *command : {"!snr d1", "!snr D1", "!snr d1c3d", "!rssi d1c3d4"})
     assert(signalCommand(command, report) == detail);
   assert(signalCommand("!snr FFFFFF", report).find("No signal samples") == 0);
   assert(signalCommand("!snr 10", report).find("use a longer prefix") != std::string::npos);
   auto matching = report; matching.row_count = 2;
   strcpy(matching.rows[1].label, "D12700");
   const auto combined = signalCommand("!snr d1", matching, 90);
-  assert(combined.find("D12600") != std::string::npos && combined.find("D12700") != std::string::npos);
+  assert(combined.find("D1C3D4") != std::string::npos && combined.find("D12700") != std::string::npos);
   assert(signalCommand("!rssi D1", matching, 90) == combined);
   assert(signalCommand("!snr d1", matching, 60) == "2 hops match D1; use a longer prefix");
-  assert(signalCommand("!snr d126", matching, 60).find("SNR avg/P95") == 0);
+  assert(signalCommand("!snr d1c3", matching, 60).find("SNR avg/P95") == 0);
   matching.row_count = 7;
   for (unsigned i = 0; i < matching.row_count; ++i) {
     snprintf(matching.rows[i].label, MP_REPORT_NAME, "D%X", i);
@@ -426,7 +426,7 @@ static void repeater_snr() {
   struct Failing : Engine { Decision process(const Metadata &, Call &) override { return Decision::Failed; } } failing;
   assert(pipeline.attach(failing, {"failure", 1, 1000, 20000}) == Registration::Attached);
   const auto before = report;
-  uint8_t packet[Capacity] = {1, 0x81, 0xd1, 0x26, 0, 0x42}; uint16_t length = 6;
+  uint8_t packet[Capacity] = {1, 0x81, 0xd1, 0xc3, 0xd4, 0x42}; uint16_t length = 6;
   pipeline.process(metadata(), packet, length, Capacity);
   assert(host.reports.read(0, report) && !memcmp(&before, &report, sizeof(report)) && !pipeline.enabled(1));
   assert(pipeline.enable(1, false));

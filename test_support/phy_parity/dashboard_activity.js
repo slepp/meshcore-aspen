@@ -194,39 +194,39 @@ assert.equal(element('events').children[0].children[6].children.at(-1).open, tru
 const meshContacts = {
   capacity: 32, total: 3, truncated: false,
   items: [
-    {public_key: 'd11122' + '00'.repeat(29), name: 'D1', type: 2},
-    {public_key: 'd13344' + '00'.repeat(29), name: 'D4 <script>', type: 2},
-    {public_key: 'bb5566' + '00'.repeat(29), name: 'Wye', type: 1},
+    {public_key: 'd11122' + '00'.repeat(29), name: 'Hill', type: 2},
+    {public_key: 'd13344' + '00'.repeat(29), name: 'Mill <script>', type: 2},
+    {public_key: 'bb5566' + '00'.repeat(29), name: 'Ridge', type: 1},
   ],
 };
 const radios = call('knownIdentities', {contacts: meshContacts});
 assert.equal(call('prefixLabel', 'd1', radios), 'd1 [2 matches]');
-assert.equal(call('prefixLabel', 'd111', radios), 'd111 (D1)');
-assert.equal(call('prefixLabel', 'd13344', radios), 'd13344 (D4 <script>)');
+assert.equal(call('prefixLabel', 'd111', radios), 'd111 (Hill)');
+assert.equal(call('prefixLabel', 'd13344', radios), 'd13344 (Mill <script>)');
 assert.equal(decode('0a82d11122d13344bbd10000', undefined, radios),
-  'Private text / Direct / v0 / encrypted\nRoute 2 × 3 B: d11122 (D1) → d13344 (D4 <script>)\nsrc d1 [2 matches] → dst bb (Wye)');
+  'Private text / Direct / v0 / encrypted\nRoute 2 × 3 B: d11122 (Hill) → d13344 (Mill <script>)\nsrc d1 [2 matches] → dst bb (Ridge)');
 const withRole = call('knownIdentities', {contacts: meshContacts,
   roles: [{public_key: meshContacts.items[0].public_key, name: 'Old role name'}]});
-assert.equal(call('prefixLabel', 'd11122', withRole), 'd11122 (D1)');
+assert.equal(call('prefixLabel', 'd11122', withRole), 'd11122 (Hill)');
 for (const contactData of [
   {...meshContacts, total: 35, truncated: true},
   {...meshContacts, total: 4},
   {...meshContacts, items: [meshContacts.items[0], null, meshContacts.items[2]]},
 ]) {
   const partial = call('knownIdentities', {contacts: contactData});
-  assert.equal(call('prefixLabel', 'd111', partial), 'd111 (D1?)');
+  assert.equal(call('prefixLabel', 'd111', partial), 'd111 (Hill?)');
   assert.equal(call('prefixLabel', meshContacts.items[0].public_key, partial),
-    meshContacts.items[0].public_key + ' (D1)', 'full key does not need a candidate marker');
+    meshContacts.items[0].public_key + ' (Hill)', 'full key does not need a candidate marker');
 }
 const tooMany = call('knownIdentities', {contacts: {...meshContacts, total: 100, truncated: true}});
 assert.equal(call('prefixLabel', 'd1', tooMany), 'd1 [2 matches]');
 assert.equal(call('prefixLabel', 'cc', tooMany), 'cc');
 const screenshotContacts = call('knownIdentities', {contacts: {
-  total: 40, truncated: true, items: [{public_key: 'b726' + '00'.repeat(30), name: 'SLP AR1', type: 2}],
+  total: 40, truncated: true, items: [{public_key: 'b7f6' + '00'.repeat(30), name: 'Hilltop', type: 2}],
 }});
-const compact = decode('014456000700d726b726559aed2005', 30, screenshotContacts);
+const compact = decode('014456000700d7e5b7f6559aed2005', 30, screenshotContacts);
 assert.equal(compact,
-  'Request / Flood / v0 / encrypted\nPath 4 × 2 B: 5600 → 0700 → d726 → b726 (SLP AR1?)\nsrc 9a → dst 55');
+  'Request / Flood / v0 / encrypted\nPath 4 × 2 B: 5600 → 0700 → d7e5 → b7f6 (Hilltop?)\nsrc 9a → dst 55');
 assert.equal(compact.split('\n').length, 3);
 assert.ok(compact.length < 130, 'four-hop screenshot packet stays compact');
 assert.doesNotMatch(compact, /incomplete|candidate|prefix match|preview|Repeater/);
@@ -238,7 +238,7 @@ const ranges = (hex, length = hex.length / 2) => {
   assert.equal(typeof call('decodePacket', {preview_hex: hex, length}, identities, fields), 'string');
   return fields.map(({start, end, kind}) => [start, end, kind]);
 };
-assert.deepEqual(ranges('014456000700d726b726559aed2005', 30), [
+assert.deepEqual(ranges('014456000700d7e5b7f6559aed2005', 30), [
   [0, 1, 'header'], [1, 2, 'route'], [2, 4, 'route'], [4, 6, 'route'],
   [6, 8, 'route'], [8, 10, 'route'], [10, 11, 'dst'], [11, 12, 'src'], [12, 14, 'mac'], [14, 15, 'payload'],
 ]);
@@ -264,10 +264,10 @@ assert.deepEqual(ranges('0d0012345678'), [[0, 1, 'header'], [1, 2, 'route'], [2,
 assert.deepEqual(ranges('4900bbaa0000'), [[0, 1, 'header']], 'unsupported version must not invent field offsets');
 assert.deepEqual(ranges('zz', 1), [], 'malformed preview must not have field colors');
 const byteFields = [];
-const byteEvent = {preview_hex: '014456000700d726b726559aed2005', length: 30, preview_truncated: true};
+const byteEvent = {preview_hex: '014456000700d7e5b7f6559aed2005', length: 30, preview_truncated: true};
 call('decodePacket', byteEvent, identities, byteFields);
 const byteCode = call('packetBytes', byteEvent, byteFields);
-assert.equal(byteCode.textContent, '01 44 56 00 07 00 d7 26 b7 26 55 9a ed 20 05 ...');
+assert.equal(byteCode.textContent, '01 44 56 00 07 00 d7 e5 b7 f6 55 9a ed 20 05 ...');
 assert.deepEqual(byteCode.children.map(c => c.className || ''), [
   'field-header', 'field-route', 'field-route', 'field-route', 'field-route',
   'field-route', 'field-dst', 'field-src', 'field-mac', 'field-payload', '',
@@ -275,18 +275,18 @@ assert.deepEqual(byteCode.children.map(c => c.className || ''), [
 snapshot.contacts = meshContacts;
 snapshot.history.events = [{...snapshot.history.events[0], preview_hex: '0a82d11122d13344bbd10000', length: 12}];
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /D4 <script>/);
+assert.match(element('events').children[0].children[6].textContent, /Mill <script>/);
 assert.match(element('contact-detail').textContent, /3 of 3/);
 const contactRow = element('events').children[0];
 snapshot.uptime_ms += 500;
 call('renderEvents', snapshot);
 assert.equal(element('events').children[0], contactRow);
-snapshot.contacts.items[0].name = 'Renamed D1';
+snapshot.contacts.items[0].name = 'Renamed Hill';
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /Renamed D1/);
+assert.match(element('events').children[0].children[6].textContent, /Renamed Hill/);
 snapshot.contacts = {...meshContacts, total: 35, truncated: true};
 call('renderEvents', snapshot);
-assert.match(element('events').children[0].children[6].textContent, /Renamed D1\?/);
+assert.match(element('events').children[0].children[6].textContent, /Renamed Hill\?/);
 assert.equal(element('contact-detail').textContent, 'Companion contacts: 3 of 35 (incomplete).');
 delete snapshot.contacts;
 call('renderEvents', snapshot);
@@ -295,18 +295,18 @@ console.log('Dashboard activity: v0 bounds, routing widths, prefix ambiguity, te
 
 call('renderPacketReports', {uptime_ms: 3123, packet_reports: [{slot: 0, name: 'repeater_snr',
   fields: ['samples','heard_total','mean_db','p95_db','rssi_mean_dbm','last_seen_ms','window','last_seen_utc'],
-  rows: [{label: 'D12600<img>', values: [256,400,-2.25,4.5,-91.5,123,256,1791500000]}]}]});
-assert.match(element('packet-reports').textContent, /D12600<img>/);
+  rows: [{label: 'D1C3D4<img>', values: [256,400,-2.25,4.5,-91.5,123,256,1791500000]}]}]});
+assert.match(element('packet-reports').textContent, /D1C3D4<img>/);
 assert.match(element('packet-reports').textContent, /-2.25 dB/);
 assert.match(element('packet-reports').textContent, /4.5 dB/);
 
 // Different path widths share a first-byte summary without inventing a pooled P95.
 const report = {slot: 0, name: 'repeater_snr',
   fields: ['samples','heard_total','mean_db','p95_db','rssi_mean_dbm','last_seen_ms','window','last_seen_utc'],
-  rows: [{label:'CC268A',values:[10,4,-10,-3,-110,100,256,1791500000]},
-         {label:'cc26',values:[30,7,2,6,-90,200,256,1791500001]},
+  rows: [{label:'CCA1B2',values:[10,4,-10,-3,-110,100,256,1791500000]},
+         {label:'cca1',values:[30,7,2,6,-90,200,256,1791500001]},
          {label:'CC',values:[0,2,999,999,999,300,256,1791500002]},
-         {label:'D12600',values:[5,1,1,2,-100,400,256,1791500003]}]};
+         {label:'D1C3D4',values:[5,1,1,2,-100,400,256,1791500003]}]};
 const grouped = call('signalGroups', report);
 assert.equal(grouped.length, 2);
 assert.equal(grouped[0].label, 'CC');
@@ -334,11 +334,11 @@ assert.equal(vm.runInContext("signalHistory.get('0:CC').length", context), histo
 call('renderPacketReports', {...data, uptime_ms: 100});
 assert.equal(vm.runInContext("signalHistory.get('0:CC').length", context), 1, 'reboot clears browser trend');
 // A complete flood path can be observed even when ciphertext is truncated.
-const reception = {direction:'rx',preview_hex:'0182cc268ad12600bbaa',length:30,snr_db:-2,rssi_dbm:-111};
+const reception = {direction:'rx',preview_hex:'0182cca1b2d1c3d4bbaa',length:30,snr_db:-2,rssi_dbm:-111};
 const graph = call('observedTopology', [reception, {...reception,snr_db:4},
-  {...reception,direction:'local'}, {...reception,preview_hex:'0282cc268ad12600bbaa'},
-  {...reception,preview_hex:'0183cc268ad12600'}, {...reception,preview_hex:'0182cc268ad1'},
-  {...reception,preview_hex:'01c1cc268ad12600'}]);
+  {...reception,direction:'local'}, {...reception,preview_hex:'0282cca1b2d1c3d4bbaa'},
+  {...reception,preview_hex:'0183cca1b2d1c3d4'}, {...reception,preview_hex:'0182cca1b2d1'},
+  {...reception,preview_hex:'01c1cca1b2d1c3d4'}]);
 assert.equal(graph.paths, 2);
 assert.equal(graph.nodes.length, 2);
 assert.equal(graph.edges.length, 2);
@@ -360,5 +360,5 @@ assert.match(element('signal-reports').textContent, /-95/);
 assert.equal(hostNodes.some(n => n.className === 'signal-child'), false);
 hostNodes.find(n => n['aria-expanded'] === 'false').onclick();
 assert.equal(descend(element('signal-reports')).filter(n => n.className === 'signal-child').length, 3);
-assert.match(element('signal-reports').textContent, /CC268A/);
+assert.match(element('signal-reports').textContent, /CCA1B2/);
 console.log('Dashboard signals: weighted prefix groups, P95 ranges, disclosure state, bounded observation trends and measured-only topology passed');

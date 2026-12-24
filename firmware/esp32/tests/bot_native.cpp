@@ -2690,8 +2690,8 @@ static void native_find_path() {
     const int size = mesh::Utils::MACThenDecrypt(secret, plain, p.payload + 33, p.payload_len - 33);
     assert(size == 16 && plain[4] == 0); // Only an empty guest password.
   }
-  const Bytes path{0xcc, 0x26, 0x8a, 0xd1, 0x26, 0x00};
-  const Bytes returnPath{0xd1, 0x26, 0x00, 0xcc, 0x26, 0x8a};
+  const Bytes path{0xcc, 0xa1, 0xb2, 0xd1, 0xc3, 0xd4};
+  const Bytes returnPath{0xd1, 0xc3, 0xd4, 0xcc, 0xa1, 0xb2};
   const auto response = [&](Peer &sender, uint32_t tag, bool login, bool withPath, const Bytes &route, uint8_t sample = 120) {
     uint8_t secret[32]{}, plain[16]{};
     sender.self_id.calcSharedSecret(secret, f.bot.publicKey()); queued_tx::put32(plain, tag);
@@ -2773,9 +2773,9 @@ static void native_find_path() {
   f.deliver(response(peer, tag, false, false, {}, 121)); f.step(300);
   assert(!f.bot.jobsInUse());
   f.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268ad12600 repair=0"));
+  assert(!strcmp(reply, "pilot route=3:cca1b2d1c3d4 repair=0"));
   replies = caller.replies(f.bot.publicKey(), f.radio);
-  assert(replies.size() == 1 && replies[0].find("fresh cc268a,d12600") != std::string::npos);
+  assert(replies.size() == 1 && replies[0].find("fresh cca1b2,d1c3d4") != std::string::npos);
   BotRepeaterPolicy retained; assert(loadBotRepeaterPolicy(retained));
   const uint32_t floodUtc = retained.targets[0].lastFloodUtc;
   assert(!floodUtc); // An owner request does not start the monitor's discovery cooldown.
@@ -2792,17 +2792,17 @@ static void native_find_path() {
   // attempt times out.
   timeMs += 10000; f.step(300);
   replies = caller.replies(f.bot.publicKey(), f.radio);
-  assert(replies.size() == 1 && replies[0].find("cached cc268a,d12600") != std::string::npos);
+  assert(replies.size() == 1 && replies[0].find("cached cca1b2,d1c3d4") != std::string::npos);
   assert(loadBotRepeaterPolicy(retained) && retained.targets[0].lastFloodUtc == floodUtc);
   f.deliver(response(peer, tag, false, true, Bytes{0xaa, 0xbb, 0xcc})); f.step();
   f.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268ad12600 repair=0"));
+  assert(!strcmp(reply, "pilot route=3:cca1b2d1c3d4 repair=0"));
   // Reapplying the saved seed preserves a newer learned route. Changing the
   // seed deliberately replaces it, without clearing the discovery cooldown.
   snprintf(command, sizeof(command), "add pilot %s 912525000 3:112233", key);
   f.bot.repeaterCommand(command, reply, sizeof(reply)); assert(!strncmp(reply, "Saved/applied", 13));
   f.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268ad12600 repair=0"));
+  assert(!strcmp(reply, "pilot route=3:cca1b2d1c3d4 repair=0"));
   snprintf(command, sizeof(command), "add pilot %s 912525000 3:445566", key);
   f.bot.repeaterCommand(command, reply, sizeof(reply)); assert(!strncmp(reply, "Saved/applied", 13));
   f.bot.repeaterCommand("route pilot", reply, sizeof(reply));
@@ -2886,7 +2886,7 @@ static void native_find_path_session() {
   assert(f.bot.repeaterSnapshots(snapshots, BotRepeaterLimit) == 1 && snapshots[0].fresh &&
          snapshots[0].stats.batteryMv == 3811 && !f.bot.jobsInUse());
   assert(f.bot.setEventAccess(0)); f.step();
-  const Bytes path{0xcc, 0x26, 0x8a, 0xd1, 0x26, 0x00}, reverse{0xd1, 0x26, 0x00};
+  const Bytes path{0xcc, 0xa1, 0xb2, 0xd1, 0xc3, 0xd4}, reverse{0xd1, 0xc3, 0xd4};
   const auto response = [&](uint32_t tag, bool withPath, bool login = false) {
     uint8_t plain[16]{}; queued_tx::put32(plain, tag);
     if (login) plain[7] = 1;
@@ -2932,7 +2932,7 @@ static void native_find_path_session() {
   response(tag, false); assert(f.bot.jobsInUse());
   response(confirmationTag, false);
   auto replies = caller.replies(f.bot.publicKey(), f.radio);
-  assert(replies.size() == 1 && replies[0].find("fresh cc268a,d12600") != std::string::npos && !f.bot.jobsInUse());
+  assert(replies.size() == 1 && replies[0].find("fresh cca1b2,d1c3d4") != std::string::npos && !f.bot.jobsInUse());
   BotRepeaterPolicy retained; assert(loadBotRepeaterPolicy(retained));
   const auto floodUtc = retained.targets[0].lastFloodUtc;
   assert(!floodUtc); // Owner discovery never starts the monitor's cooldown.
@@ -2942,12 +2942,12 @@ static void native_find_path_session() {
   packets = requests(); assert(packets.size() == 2 && packets[1].isRouteDirect());
   response(requestTag(packets[1], 3), false);
   replies = caller.replies(f.bot.publicKey(), f.radio);
-  assert(replies.size() == 1 && replies[0].find("fresh cc268a,d12600") != std::string::npos && !f.bot.jobsInUse());
+  assert(replies.size() == 1 && replies[0].find("fresh cca1b2,d1c3d4") != std::string::npos && !f.bot.jobsInUse());
   assert(loadBotRepeaterPolicy(retained) && retained.targets[0].lastFloodUtc == floodUtc);
   ask(); assert(requests().size() == 1 && requests()[0].isRouteFlood());
   timeMs += 10000; f.step(300);
   replies = caller.replies(f.bot.publicKey(), f.radio);
-  assert(replies.size() == 1 && replies[0].find("cached cc268a,d12600") != std::string::npos);
+  assert(replies.size() == 1 && replies[0].find("cached cca1b2,d1c3d4") != std::string::npos);
   // Missing telemetry discovery still allows best-path comparison of cached
   // candidates after its existing initial response window.
   receiveNetworkTime(1800001000);
@@ -2977,7 +2977,7 @@ static void native_best_path() {
   for (unsigned i = 0; i < 32; ++i) snprintf(key + i * 2, 3, "%02X", peer.self_id.pub_key[i]);
   snprintf(command, sizeof(command), "add pilot %s 912525000 3:112233", key);
   f.bot.repeaterCommand(command, reply, sizeof(reply)); assert(!strncmp(reply, "Saved/applied", 13));
-  const Bytes seed{0x11, 0x22, 0x33}, learned{0xcc, 0x26, 0x8a, 0xd1, 0x26, 0x00}, other{0xd7, 0x26, 0x00};
+  const Bytes seed{0x11, 0x22, 0x33}, learned{0xcc, 0xa1, 0xb2, 0xd1, 0xc3, 0xd4}, other{0xd7, 0xe5, 0xf6};
   const auto response = [&](Peer &sender, uint32_t tag, bool login, const Bytes &route, bool distinct = false) {
     uint8_t secret[32]{}, plain[16]{};
     sender.self_id.calcSharedSecret(secret, f.bot.publicKey()); queued_tx::put32(plain, tag);
@@ -3075,26 +3075,26 @@ static void native_best_path() {
     return caller.replies(f.bot.publicKey(), f.radio);
   };
   ask(); auto answers = run(true, 0);
-  assert(route() == "pilot route=3:cc268ad12600 repair=0");
-  assert(answers.size() == 1 && answers[0].find("selected cc268a,d12600") != std::string::npos &&
+  assert(route() == "pilot route=3:cca1b2d1c3d4 repair=0");
+  assert(answers.size() == 1 && answers[0].find("selected cca1b2,d1c3d4") != std::string::npos &&
          answers[0].find("current=0/2 flood=2/2") != std::string::npos);
   ask(); answers = run(true, 1);
-  assert(route() == "pilot route=3:cc268ad12600 repair=0");
-  assert(answers.size() == 1 && answers[0].find("kept cc268a,d12600") != std::string::npos &&
+  assert(route() == "pilot route=3:cca1b2d1c3d4 repair=0");
+  assert(answers.size() == 1 && answers[0].find("kept cca1b2,d1c3d4") != std::string::npos &&
          answers[0].find("current=2/2 seed=2/2 flood=1/2") != std::string::npos);
   ask(); answers = run(true, 3);
-  assert(route() == "pilot route=3:cc268ad12600 repair=0");
+  assert(route() == "pilot route=3:cca1b2d1c3d4 repair=0");
   assert(answers.size() == 1 && answers[0].find("permission") != std::string::npos);
   f.bot.radioPolicyCommand("access dm action_trace inherit", reply, sizeof(reply));
   ask(); assert(f.bot.jobsInUse()); f.bot.cancelJobs(); f.step();
   f.deliver(response(peer, companionClock().getCurrentTime(), true, other)); f.step(300);
-  assert(!f.bot.jobsInUse() && route() == "pilot route=3:cc268ad12600 repair=0");
+  assert(!f.bot.jobsInUse() && route() == "pilot route=3:cca1b2d1c3d4 repair=0");
   ask(); answers = run(true, 6);
-  assert(route() == "pilot route=3:cc268ad12600 repair=0" && answers.size() == 1 &&
+  assert(route() == "pilot route=3:cca1b2d1c3d4 repair=0" && answers.size() == 1 &&
          answers[0].find("incomplete") != std::string::npos);
   ask(); answers = run(true, 5);
-  assert(route() == "pilot route=3:cc268ad12600 repair=0" && answers.size() == 1 &&
-         answers[0].find("kept cc268a,d12600") != std::string::npos);
+  assert(route() == "pilot route=3:cca1b2d1c3d4 repair=0" && answers.size() == 1 &&
+         answers[0].find("kept cca1b2,d1c3d4") != std::string::npos);
   ask(); answers = run(true, 4);
   assert(route() == "pilot route=3:112233 repair=0" && answers.size() == 1 &&
          answers[0].find("selected 112233") != std::string::npos);
@@ -3105,8 +3105,8 @@ static void native_best_path() {
   f.bot.repeaterCommand(command, reply, sizeof(reply)); assert(!strncmp(reply, "Saved/applied", 13));
   assert(route() == "pilot route=unknown repair=0");
   ask(); answers = run(true, 7);
-  assert(route() == "pilot route=3:d72600 repair=0" && answers.size() == 1 &&
-         answers[0].find("selected d72600") != std::string::npos && answers[0].find("flood=2/2") != std::string::npos);
+  assert(route() == "pilot route=3:d7e5f6 repair=0" && answers.size() == 1 &&
+         answers[0].find("selected d7e5f6") != std::string::npos && answers[0].find("flood=2/2") != std::string::npos);
   assert(saveBotRepeaterPolicy({}) && saveBotRadioPolicy({}));
   puts("PASS best path: two tagged trials per route without fixed spacing, shared sessions, measured promotion, seed/current/flood comparison, stale/foreign/reflected rejection, cached fallback and cancellation/revocation retain routes");
 }
@@ -3661,14 +3661,14 @@ static void native_repeater_monitor() {
     assert(packet); packet->header |= ROUTE_TYPE_DIRECT; packet->path_len = 0x80;
     return sender.wire(packet);
   };
-  const Bytes originalPath{0xcc, 0x26, 0x8a}, alternatePath{0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6};
+  const Bytes originalPath{0xcc, 0xa1, 0xb2}, alternatePath{0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6};
   const auto discoveryTag = request(true, {});
   recovery.bot.repeaterCommand("route pilot", reply, sizeof(reply));
   assert(!strcmp(reply, "pilot route=unknown repair=0"));
   recovery.deliver(routedResponse(peer, discoveryTag, originalPath)); recovery.step();
   assert(!recovery.bot.jobsInUse());
   recovery.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268a repair=0"));
+  assert(!strcmp(reply, "pilot route=3:cca1b2 repair=0"));
   BotRepeaterPolicy discoveredPolicy;
   assert(loadBotRepeaterPolicy(discoveredPolicy));
   const auto discoveryUtc = discoveredPolicy.targets[0].lastFloodUtc;
@@ -3683,14 +3683,14 @@ static void native_repeater_monitor() {
            snapshots[0].failures == failure && snapshots[0].attempts == failure + 1);
   }
   recovery.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268a repair=1"));
+  assert(!strcmp(reply, "pilot route=3:cca1b2 repair=1"));
   const auto repairTag = request(true, {}, 917);
   assert(loadBotRepeaterPolicy(discoveredPolicy) &&
          discoveredPolicy.targets[0].lastFloodUtc >= discoveryUtc + 900);
   recovery.deliver(routedResponse(stranger, repairTag, alternatePath)); recovery.step();
   recovery.deliver(routedResponse(peer, discoveryTag, alternatePath)); recovery.step();
   recovery.bot.repeaterCommand("route pilot", reply, sizeof(reply));
-  assert(!strcmp(reply, "pilot route=3:cc268a repair=1") && recovery.bot.jobsInUse());
+  assert(!strcmp(reply, "pilot route=3:cca1b2 repair=1") && recovery.bot.jobsInUse());
   recovery.deliver(routedResponse(peer, repairTag, alternatePath)); recovery.step();
   assert(!recovery.bot.jobsInUse());
   assert(recovery.bot.repeaterSnapshots(snapshots, BotRepeaterLimit) == 1 &&

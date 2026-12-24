@@ -19,7 +19,8 @@ import uuid
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.hardware.esp32_device import DIRECTORY as MAST, ROOT, status
+from tools.hardware.esp32_device import (active_profile, DIRECTORY as MAST, other_sf, phy_text,
+                                        radio_arguments, ROOT, status)
 from tools.hardware.admin import NativeClient, WebClient, checked, private_file, wifi_field_command
 
 from tools.hardware.inventory import value as inventory_value
@@ -82,10 +83,9 @@ def prepare():
     gateway = status(inventory_value("gateway_host"))
     if gateway["kiss"]["connected"] or gateway["scheduler"]["queued"]:
         raise ValueError("Isolated gateway has active clients/jobs")
-    for key, device in (("mast_port", "ttyACM1"), ("companion_port", "ttyACM2")):
-        path = Path(inventory_value(key))
-        if not path.is_symlink() or path.resolve().name != device:
-            raise ValueError("Configured ESP32 USB mapping changed")
+    for key in ("mast_port", "companion_port"):
+        if not Path(inventory_value(key)).is_symlink():
+            raise ValueError(f"Set {key} to the board's stable /dev/serial/by-id path")
     write(CREDS, {"ssid": "mc-lab-" + secrets.token_hex(6), "password": secrets.token_urlsafe(24)})
     write(DIRECTORY / "dhcp.conf", (
         f"interface={wifi_interface()}\nbind-interfaces\nport=0\n"
@@ -111,7 +111,7 @@ def bus_interfaces():
 
 def ap_up():
     if os.geteuid() != 0:
-        raise ValueError("AP setup requires the explicitly authorized network administrator")
+        raise ValueError("AP setup requires the root")
     dbus, bus, manager, device_path, props, supplicant = bus_interfaces()
     if int(props.Get(NM + ".Device", "State")) != 30:
         raise ValueError("WiFi interface is not disconnected; refusing disruption")
@@ -290,8 +290,8 @@ def lan_provision():
     client = native()
     try:
         baseline = checked(client, "status")
-        if "PHY=912525000,250000,7,5,2" not in baseline or "temp=0" not in baseline:
-            raise ValueError("Mast is not on the permitted lab PHY")
+        if phy_text() not in baseline or "temp=0" not in baseline:
+            raise ValueError("Mast is not on the active radio profile")
         checked(client, wifi_field_command("ssid", ssid))
         checked(client, wifi_field_command("password", password))
         checked(client, "wifi apply")
@@ -309,7 +309,7 @@ def lan_provision():
             if default_routes() != routes:
                 raise ValueError("Host default route changed during LAN provisioning")
             write(DIRECTORY / "mast-online.json", {"ip": address, "network": "existing operator LAN"})
-            print(f"Mast joined existing LAN at {address}; identity/912.525 MHz PHY matched; Ethernet unchanged")
+            print(f"Mast joined existing LAN at {address}; identity and active radio profile matched; Ethernet unchanged")
             return
         time.sleep(1)
     raise TimeoutError("Mast LAN association/discovery did not complete")
@@ -328,7 +328,7 @@ def provision():
         before_file = DIRECTORY / "mast-before.json"
         resuming = (before_file.exists() and before_file.stat().st_mtime >= CREDS.stat().st_mtime and
                     "saved=0" in load(before_file)["wifi"])
-        if ("PHY=912525000,250000,7,5,2" not in baseline or "temp=0" not in baseline or
+        if (phy_text() not in baseline or "temp=0" not in baseline or
                 not source.startswith("SHA256 " + hashlib.sha256(bundled_source()).hexdigest()) or
                 ("saved=0" not in wifi and not resuming)):
             raise ValueError("Mast no longer matches the disposable lab baseline")
@@ -426,7 +426,7 @@ def host_config():
     write(DIRECTORY / "host.json", {
         "radio_address": mast_ip() + ":8001", "phy_authority": "modem", "phy_tracking": "follow",
         "require_parity": True, "enabled_roles": [], "state_dir": "host-state",
-        "radio": {"FreqHz": 912525000, "BwHz": 250000, "SF": 7, "CR": 5}, "tx_power": 2,
+        "radio": dict(zip(("FreqHz", "BwHz", "SF", "CR"), active_profile())), "tx_power": active_profile()[4],
         "status_listen": "127.0.0.1:19087", "advert_interval_seconds": 0,
         "mqtt": {"url": "", "broker_listen": ""},
     })
@@ -443,7 +443,7 @@ def follow_test():
     deadline = time.monotonic() + 25
     while True:
         before = host_status()
-        if before["valid"] and before["effective"]["spreading_factor"] == 7:
+        if before["valid"] and before["effective"]["spreading_factor"] == active_profile()[2]:
             break
         if time.monotonic() > deadline:
             raise TimeoutError("Go follow controller not ready")
@@ -451,24 +451,24 @@ def follow_test():
     if before["phy_tracking"] != "follow" or before["phy_authority"] != "modem":
         raise ValueError("Go controller is not readback-only follow mode")
     initial = config_get()
-    if initial["sf"] != 7 or initial["frequency_hz"] != 912525000 or initial["power"] != 2:
+    if (initial["frequency_hz"], initial["sf"], initial["power"]) != active_profile()[0::2]:
         raise ValueError("Unexpected initial mast PHY")
     client = web()
     observations = []
     changed = returned = None
     try:
-        accepted = checked(client, "tempradio 25 912525000 250000 8 5 2")
+        accepted = checked(client, "tempradio 25 " + radio_arguments(sf=other_sf()))
         deadline = time.monotonic() + 50
         while time.monotonic() < deadline:
             wire = config_get()
             host = host_status()
             observations.append({"wire": wire, "host": host})
-            if wire["sf"] == 8 and wire["generation"] == initial["generation"] + 1:
-                if (host["valid"] and host["effective"]["spreading_factor"] == 8 and
+            if wire["sf"] == other_sf() and wire["generation"] == initial["generation"] + 1:
+                if (host["valid"] and host["effective"]["spreading_factor"] == other_sf() and
                         host["configuration_generation"] == wire["generation"]):
                     changed = observations[-1]
-            if wire["sf"] == 7 and wire["generation"] == initial["generation"] + 2:
-                if (host["valid"] and host["effective"]["spreading_factor"] == 7 and
+            if wire["sf"] == active_profile()[2] and wire["generation"] == initial["generation"] + 2:
+                if (host["valid"] and host["effective"]["spreading_factor"] == active_profile()[2] and
                         host["configuration_generation"] == wire["generation"]):
                     returned = observations[-1]
                     break
@@ -478,12 +478,12 @@ def follow_test():
         if returned["host"]["transitions"] < before["transitions"] + 2:
             raise ValueError("Go host did not record both PHY transitions")
         final = checked(client, "status")
-        if "temp=0" not in final or "PHY=912525000,250000,7,5,2" not in final:
+        if "temp=0" not in final or phy_text() not in final:
             raise ValueError("Mast failed to restore baseline")
         write(DIRECTORY / "follow-results.json", {
             "accepted": accepted, "initial": initial, "changed": changed,
             "returned": returned, "final": final, "observations": observations})
-        print("PASS physical TCP CONFIG GET + Go phy_tracking=follow: SF7 -> SF8 -> SF7, generation +1/+2")
+        print("PASS physical TCP CONFIG GET + Go phy_tracking=follow: SF change and return, generation +1/+2")
     finally:
         client.close()
 
@@ -495,7 +495,7 @@ def restore_mast():
     client = native()
     try:
         current = checked(client, "status")
-        if "PHY=912525000,250000,7,5,2" not in current or "temp=0" not in current:
+        if phy_text() not in current or "temp=0" not in current:
             raise ValueError("Mast PHY has not returned to baseline; inspect before cleanup")
         expected = load(DIRECTORY / "mast-before.json")["source"].split()[1]
         checked(client, "wifi forget")
@@ -520,7 +520,7 @@ def restore_mast():
                 raise ValueError("Bundled source restoration did not finish")
         final = {"status": checked(client, "status"), "wifi": checked(client, "wifi status"),
                  "source": checked(client, "source hash"), "bot": checked(client, "bot status")}
-        if ("PHY=912525000,250000,7,5,2" not in final["status"] or
+        if (phy_text() not in final["status"] or
                 "saved=0" not in final["wifi"] or
                 not final["source"].startswith("SHA256 " + expected) or "ready=1" not in final["bot"]):
             raise ValueError("Mast restoration readback mismatch")

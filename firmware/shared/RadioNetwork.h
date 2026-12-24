@@ -20,7 +20,7 @@
 #endif
 
 // Aspen (MESHCORE_ONCHIP) names itself KISS_HOSTNAME followed by the last
-// three bytes of the factory WiFi MAC, such as aspen-8807b0, so several radios
+// three bytes of the factory WiFi MAC, such as aspen-005301, so several radios
 // can share a LAN and each keeps its name across firmware updates and erases.
 // KISS_HOSTNAME_FIXED=1 uses KISS_HOSTNAME unchanged. Radio-only modem builds
 // keep their fixed name by default because hosts address them by it.

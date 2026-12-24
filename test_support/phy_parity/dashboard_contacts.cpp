@@ -46,7 +46,7 @@ int main() {
   assert(status.contacts_available && !status.contact_total && !status.contact_count);
   ContactInfo contact;
   memset(contact.id.pub_key, 0xab, sizeof(contact.id.pub_key));
-  strcpy(contact.name, "D1\"\\\n<script>");
+  strcpy(contact.name, "Hill\"\\\n<script>");
   contact.type = 2;
   memset(contact.secret, 0xee, sizeof(contact.secret));
   mesh.contacts.push_back(contact);
@@ -61,7 +61,7 @@ int main() {
   companion.rejected = 3;
   auto &client = companion.clients[1];
   client.connected = client.app_started = true;
-  client.address = 0x0a10015f;
+  client.address = 0xc000025f;
   client.port = 34922;
   client.generation = 9;
   client.protocol_version = 13;
@@ -74,10 +74,10 @@ int main() {
   char json[RadioDashboard::JSON_CAPACITY];
   assert(RadioDashboard::formatJSON(snapshot, "Test", json, sizeof(json)));
   assert(strstr(json, "\"contacts\":{\"capacity\":32,\"total\":1,\"truncated\":false"));
-  assert(strstr(json, "\"name\":\"D1\\\"\\\\\\u000a<script>\""));
+  assert(strstr(json, "\"name\":\"Hill\\\"\\\\\\u000a<script>\""));
   assert(strstr(json, "\"type\":2"));
   assert(strstr(json, "\"companion\":{\"listening\":true,\"port\":5000,\"connected\":1,\"capacity\":2,\"rejected\":3"));
-  assert(strstr(json, "\"clients\":[{\"slot\":1,\"address\":\"10.16.1.95\",\"port\":34922,\"generation\":9,\"protocol_version\":13,\"app_started\":true,\"app_name\":\"App \\\"<script>\\\"\"}]"));
+  assert(strstr(json, "\"clients\":[{\"slot\":1,\"address\":\"192.0.2.95\",\"port\":34922,\"generation\":9,\"protocol_version\":13,\"app_started\":true,\"app_name\":\"App \\\"<script>\\\"\"}]"));
   assert(!strstr(json, "eeeeeeee") && !strstr(json, "secret") && !strstr(json, "channel"));
   busy = true;
   companionDashboardContacts(status);

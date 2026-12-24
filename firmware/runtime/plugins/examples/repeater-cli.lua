@@ -76,5 +76,5 @@ end
 
 function repeater_read(targets, text) return fleet(targets, text, false) end
 function repeater_write(targets, text) return fleet(targets, text, true) end
-command("rcmd", "targets:string:159,text:text:120", "Read repeaters or groups: !rcmd d1,all ver", "repeater_read", "owner")
+command("rcmd", "targets:string:159,text:text:120", "Read repeaters or groups: !rcmd hill,all ver", "repeater_read", "owner")
 command("rcmd-write", "targets:string:159,text:text:120", "Change selected repeaters; writes sent once", "repeater_write", "owner")

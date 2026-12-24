@@ -418,7 +418,7 @@ class BaseScenario(unittest.TestCase):
                 doc["Sequence"] = 0
                 doc["Preferences"]["flood_advert_seconds"] = 0
                 if index == 1:
-                    doc["Name"] = "YEG_SLP_Observer"
+                    doc["Name"] = "Example_Observer"
                     doc["Contacts"] = [doc["Contacts"][i] for i in (0, 1, 3)]
                 for name, data in (("identity.seed", bytes([seed])*32), ("companion.json", json.dumps(doc).encode())):
                     path = directory/name

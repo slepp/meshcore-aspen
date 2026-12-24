@@ -327,15 +327,15 @@ def fleet_name(port, directory):
 def runtime_rf_check(port, directory, identities):
     from tools.hardware.esp32_device import DIRECTORY as LAB
     from tools.hardware.admin import NativeClient, checked, private_file
-    from tools.hardware.mast_checks import LAB_PHY, dashboard
+    from tools.hardware.mast_checks import active_profile, dashboard
     from tools.hardware.rf import public_hex
 
     gateway = inventory_value("receiver_host")
     profile = dashboard(gateway)["profile"]
     if (tuple(profile[key] for key in
-              ("frequency_hz", "bandwidth_hz", "sf", "cr", "tx_power_dbm")) != LAB_PHY or
+              ("frequency_hz", "bandwidth_hz", "sf", "cr", "tx_power_dbm")) != active_profile() or
             not profile["committed"] or profile["fault"]):
-        raise RuntimeError("Refusing nRF runtime RF check outside the committed lab profile")
+        raise RuntimeError("Refusing nRF runtime RF check outside the committed active profile")
     principal = public_hex(private_file(LAB / "companion.seed", 32))
     with connection(port) as link:
         for command in (f"time {int(time.time())}", f"setperm {principal} 3"):

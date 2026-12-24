@@ -25,6 +25,28 @@ def device_port():
     return Path(inventory_value("mast_port"))
 def device_mac():
     return inventory_value("mast_mac")
+def active_profile():
+    return tuple(inventory_value("active_profile"))
+
+
+def radio_profile(sf=None, power=None):
+    """The active profile, with an optional test spreading factor or power."""
+    frequency, bandwidth, active_sf, cr, active_power = active_profile()
+    return (frequency, bandwidth, active_sf if sf is None else sf, cr, active_power if power is None else power)
+
+
+def phy_text(**changes):
+    return "PHY=" + ",".join(map(str, radio_profile(**changes)))
+
+
+def radio_arguments(**changes):
+    return " ".join(map(str, radio_profile(**changes)))
+
+
+def other_sf():
+    sf = active_profile()[2]
+    return sf + 1 if sf < 12 else sf - 1
+
 ESPTOOL = Path.home() / ".platformio/packages/tool-esptoolpy/esptool.py"
 ENV = "Xiao_S3_WIO_onchip_beta"
 
@@ -56,14 +78,14 @@ def fixtures():
 def status(host):
     with urllib.request.urlopen(f"http://{host}/api/status", timeout=5) as response:
         value = json.load(response)
-    if value["profile"]["frequency_hz"] != 912525000:
-        raise ValueError("Refusing hardware operation: lab is not on 912.525 MHz")
+    if value["profile"]["frequency_hz"] != active_profile()[0]:
+        raise ValueError("Refusing hardware operation: radio is not on the inventory's active profile")
     return value
 
 
 def check():
-    if not device_port().is_symlink() or device_port().resolve().name not in ("ttyACM1", "ttyACM2"):
-        raise ValueError("Expected isolated by-id mapping unavailable; never use production ttyACM0")
+    if not device_port().is_symlink():
+        raise ValueError("Set mast_port to the board's stable /dev/serial/by-id path")
     result = subprocess.run(
         [sys.executable, str(ESPTOOL), "--chip", "esp32s3", "--port", str(device_port()),
          "--after", "hard_reset", "chip_id"], check=True, capture_output=True, text=True)

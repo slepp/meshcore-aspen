@@ -72,7 +72,7 @@ class FieldMonitorTests(unittest.TestCase):
         wrong_phy = self.reading()
         wrong_phy["profile"]["frequency_hz"] = 910525000
         with patch.object(field_monitor, "dashboard", return_value=wrong_phy):
-            with self.assertRaisesRegex(ValueError, "before.*912.525"):
+            with self.assertRaisesRegex(ValueError, "outside the active radio profile"):
                 field_monitor.monitor()
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             field_monitor.snapshot({})

@@ -77,12 +77,12 @@ class PacketWorkflow(unittest.TestCase):
                     receive(b"", route=2, marker=1)  # Direct route has no measured repeater hop.
                     receive(b"\xaa\xbb\xcc", metadata=b"\xf9\x80\x7f", marker=2)  # Local reflection.
                     receive(b"\x11\x22\x33", metadata=None, marker=3)  # Unmeasured remote.
-                    receive(b"\xd1\x26\x00", marker=4)
+                    receive(b"\xd1\xc3\xd4", marker=4)
                     sampled = self.until(lambda: reports() or None)
                     self.assertEqual(len(sampled), 1)
                     report = sampled[0]
                     self.assertEqual(report["name"], "repeater_snr")
-                    self.assertEqual([r["label"] for r in report["rows"]], ["D12600"])
+                    self.assertEqual([r["label"] for r in report["rows"]], ["D1C3D4"])
                     row = dict(zip(report["fields"], report["rows"][0]["values"]))
                     self.assertEqual(row["samples"], 1)
                     self.assertEqual(row["mean_db"], 6)
@@ -98,7 +98,7 @@ class PacketWorkflow(unittest.TestCase):
                     except AssertionError as error:
                         raise AssertionError(f"{error}; status={client.command('bot diagnostics')}; logs={service.logs[-12:]}; errors={service.errors[-12:]}") from error
                     text = body(reply["raw"], 2, 5)[5:].rstrip(b"\0")
-                    self.assertIn(b"D12600: SNR 6.00/6.00", text)
+                    self.assertIn(b"D1C3D4: SNR 6.00/6.00", text)
                     self.assertIn(b"RSSI -80.0", text)
                     self.assertIn(b"samples 1/256", text)
 

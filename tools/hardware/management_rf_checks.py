@@ -11,7 +11,8 @@ import time
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.hardware.esp32_device import DIRECTORY, status
+from tools.hardware.esp32_device import (active_profile, DIRECTORY, other_sf, phy_text,
+                                        radio_arguments, status)
 from tools.hardware.admin import NativeClient, WebClient, checked, decode, encrypt, install, private_file
 from tools.hardware.rf import _shared_secret, kiss, query_with_context, frame_with_context, wait_receipt, verify_status
 
@@ -24,13 +25,13 @@ def native(target, password=""):
     return client
 
 
-def reconnect(target, power=2):
+def reconnect(target, power=None):
     last = None
     for _ in range(5):
         time.sleep(2)
         try:
             client = native(target)
-            if f"PHY=912525000,250000,7,5,{power}" not in checked(client, "status"):
+            if phy_text(power=power) not in checked(client, "status"):
                 client.close()
                 raise ValueError("Mast is not on the expected isolated PHY")
             return client
@@ -147,7 +148,7 @@ def hello_smoke():
     target = next(role["public_key"] for role in before["roles"] if role["role"] == "management")
     client = native(target)
     try:
-        if "PHY=912525000,250000,7,5,2" not in checked(client, "status"):
+        if phy_text() not in checked(client, "status"):
             raise ValueError("Refusing hello smoke outside the lab PHY")
         bot = checked(client, "bot key").removeprefix("KEY ")
         if public_command(client, bot, "slepp", "hello", "Hello ") != "Hello slepp":
@@ -165,7 +166,7 @@ def main():
     client = native(target)
     try:
         evidence["initial"] = checked(client, "status")
-        if "PHY=912525000,250000,7,5,2" not in evidence["initial"]:
+        if phy_text() not in evidence["initial"]:
             raise ValueError("Refusing to continue outside isolated PHY")
         print("PASS physical native trusted-full-key login and CLI", flush=True)
         client.close()
@@ -226,28 +227,28 @@ def main():
         except OSError as error:
             initial_config = None
             evidence["config_get"] = f"Mast TCP unavailable: {error}"
-        checked(client, "tempradio 2 912525000 250000 8 5 2")
+        checked(client, "tempradio 2 " + radio_arguments(sf=other_sf()))
         time.sleep(.7)
         if initial_config:
             changed_config = config_get()
-            if changed_config["sf"] != 8 or changed_config["generation"] != initial_config["generation"] + 1:
+            if changed_config["sf"] != other_sf() or changed_config["generation"] != initial_config["generation"] + 1:
                 raise ValueError("CONFIG GET did not expose temporary PHY/generation")
         time.sleep(2.5)
         evidence["temporary_restore"] = checked(client, "status")
-        if "PHY=912525000,250000,7,5,2" not in evidence["temporary_restore"] or "temp=0" not in evidence["temporary_restore"]:
+        if phy_text() not in evidence["temporary_restore"] or "temp=0" not in evidence["temporary_restore"]:
             raise ValueError("Automatic PHY restore failed")
         if initial_config:
             restored_config = config_get()
-            if restored_config["sf"] != 7 or restored_config["generation"] != initial_config["generation"] + 2:
+            if restored_config["sf"] != active_profile()[2] or restored_config["generation"] != initial_config["generation"] + 2:
                 raise ValueError("CONFIG GET did not expose restored PHY/generation")
             evidence["config_get"] = [initial_config, changed_config, restored_config]
-        checked(client, "radio 912525000 250000 7 5 1")
+        checked(client, "radio " + radio_arguments(power=active_profile()[4] - 1))
         time.sleep(.7)
         checked(client, "reboot")
         client.close()
-        client = reconnect(target, power=1)
+        client = reconnect(target, power=active_profile()[4] - 1)
         evidence["persistent_phy"] = checked(client, "status")
-        checked(client, "radio 912525000 250000 7 5 2")
+        checked(client, "radio " + radio_arguments())
         time.sleep(.7)
         print("PASS temporary PHY return and persistent PHY across reboot", flush=True)
         checked(client, "wifi ssid hex " + b"meshcore-beta-fixture-only".hex())
