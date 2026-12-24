@@ -471,9 +471,7 @@ bool {cls}::onchipAdvertise(bool zeroHop) {{
                     text = text[:start] + commands + text[end:]
                     text += """
 bool OnchipCompanion::onchipPrepareFlush(bool start) {
-  if (start) checkpoint.poll(*this, pending_adverts, dirty_contacts_expiry, save_filter, true);
-  else checkpoint.finish(pending_adverts, dirty_contacts_expiry, false);
-  return !checkpoint.busy();
+  return checkpoint.prepareFlush(*this, pending_adverts, dirty_contacts_expiry, save_filter, start);
 }
 bool OnchipCompanion::onchipFlush() {
   checkpoint.finish(pending_adverts, dirty_contacts_expiry, true);

@@ -32,16 +32,37 @@ template<unsigned Limit> class CompanionCheckpoint {
     }
   };
   CheckpointTask<Snapshot> writer_;
+  bool catchUp_ = false;
 
 public:
   void finish(Adverts &pending, unsigned long &deadline, bool wait) {
     writer_.finish(wait, [&](const Snapshot &snapshot, bool ok) {
       if (ok) pending.acknowledge(snapshot.adverts);
-      else ContactRefresh::schedule(deadline, millis(), false);
+      else {
+        catchUp_ = false;
+        ContactRefresh::schedule(deadline, millis(), false);
+      }
     });
   }
 
-  bool busy() const { return writer_.busy(); }
+  // Include edits received during a long checkpoint in one more worker
+  // snapshot. Further edits go through the final synchronous check so
+  // continuous traffic cannot postpone the request indefinitely.
+  bool prepareFlush(DataStoreHost &host, Adverts &pending, unsigned long &deadline,
+                    bool (*filter)(const ContactInfo &), bool start) {
+    if (start) {
+      catchUp_ = true;
+      poll(host, pending, deadline, filter, true);
+    } else {
+      finish(pending, deadline, false);
+    }
+    if (writer_.busy()) return false;
+    if (catchUp_) {
+      catchUp_ = false;
+      if (deadline || !pending.empty()) poll(host, pending, deadline, filter, true);
+    }
+    return !writer_.busy();
+  }
   void poll(DataStoreHost &host, Adverts &pending, unsigned long &deadline,
             bool (*filter)(const ContactInfo &), bool force = false) {
     finish(pending, deadline, false);
@@ -50,21 +71,25 @@ public:
               : (!deadline || int32_t(millis() - deadline) < 0)) return;
     deadline = millis() + ContactRefresh::NormalMs;
     auto *copy = allocateRoleStorage<Snapshot>("companion contact snapshot");
-    if (!copy) return;
+    if (!copy) { catchUp_ = false; return; }
     copy->adverts = pending;
     ContactInfo contact;
     for (uint32_t i = 0; host.getContactForSave(i, contact); ++i) {
       if (!filter(contact)) continue;
       if (copy->count == Limit) {
+        catchUp_ = false;
         releaseRoleStorage(copy);
         return;
       }
       copy->contacts[copy->count++] = contact;
     }
+    // New edits can arm a deadline as soon as the snapshot is handed off.
+    deadline = 0;
     if (writer_.start(copy)) {
-      // Updates arriving after this point arm a fresh deadline.
-      deadline = 0;
       finish(pending, deadline, false);
+    } else {
+      catchUp_ = false;
+      ContactRefresh::schedule(deadline, millis(), false);
     }
   }
 };

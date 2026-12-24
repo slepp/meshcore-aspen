@@ -3,6 +3,7 @@
 #include "CompanionPersistence.h"
 #include "ScopedFS.h"
 #ifdef ONCHIP_CONTACT_RECOVERY_TEST
+#include "CompanionCheckpoint.h"
 namespace onchip {
 static unsigned deferredChecks = 0;
 static bool checksBusy = false;
@@ -364,6 +365,42 @@ static void companion_checkpoint() {
     filesystem_test::step = nullptr;
     filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
     assert(companionFlush());
+#ifdef ONCHIP_CONTACT_RECOVERY_TEST
+    // Change the live table during each worker write. Save the first edit
+    // off dispatch and leave the second for the final check.
+    {
+      struct EditingHost : DataStoreHost {
+        ContactInfo row{};
+        bool getContactForSave(uint32_t i, ContactInfo &out) override {
+          if (i) return false;
+          out = row;
+          return true;
+        }
+        bool onContactLoaded(const ContactInfo &) override { return false; }
+        bool onChannelLoaded(uint8_t, const ChannelDetails &) override { return false; }
+        bool getChannelForSave(uint8_t, ChannelDetails &) override { return false; }
+      };
+      static EditingHost host;
+      static unsigned long deadline;
+      deadline = 1;
+      host.row.name[0] = 'A';
+      auto original = filesystem_test::files;
+      filesystem_test::step = [](const char *phase) {
+        if (!strcmp(phase, "file.after-open-write") && filesystem_test::files.count("/companion/contacts3-writing")) {
+          ++host.row.name[0];
+          deadline = 1234;
+        }
+      };
+      onchip::CompanionCheckpoint<1> checkpoint;
+      onchip::CompanionAdvertCache<1> pending;
+      assert(checkpoint.prepareFlush(host, pending, deadline, [](const ContactInfo &) { return true; }, true));
+      filesystem_test::step = nullptr;
+      assert(filesystem_test::files.at("/companion/contacts3-prev")[32] == 'A');
+      assert(filesystem_test::files.at("/companion/contacts3")[32] == 'B');
+      assert(host.row.name[0] == 'C' && deadline == 1234);
+      filesystem_test::files = original;
+    }
+#endif
     // Only successful advert writes buy more time for a manual save.
     struct Writer {
       bool ok = true;

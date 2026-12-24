@@ -210,10 +210,10 @@ These peaks may come from different iterations. Each command starts its own
 new interval for all clients. Both leave telemetry counters intact.
 `save_ms` shows the last synchronous save time in milliseconds for the
 repeater, room and companion, in that order. Background writes and readback
-are excluded. Before a state save, the
-storage worker checks the saved role files. Dispatch compares the result
-with the live settings. Changes during readback or a failed check can
-require synchronous storage access.
+are excluded. If contacts change during a manual save, the storage
+worker saves one more snapshot before saving the bot’s learned contacts.
+Dispatch compares the worker’s readback with the live settings. Further edits
+or a failed check can require synchronous storage access.
 After the MQTT observer publishes a packet, `stats observer` reports the
 minimum free worker stack in `stack_min_bytes`. Zero before the first sample
 means no measurement is available.

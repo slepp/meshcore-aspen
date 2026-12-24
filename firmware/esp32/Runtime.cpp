@@ -754,16 +754,19 @@ bool runtimeFlushReady() {
     return !verification.busy();
   }
   verifiedReady = false;
-  // Start at most one snapshot per request. The final synchronous pass
-  // covers later changes and reports any storage failure to the caller.
-  static bool waiting = false;
-  bool pending = bootProfile.has(Role::Companion) && rolePhase(Role::Companion) == RolePhase::Running &&
-                 !companionPrepareFlush(!waiting);
+  // The same advert updates both contact tables. Snapshot the smaller
+  // bot table last so it includes refreshes during a long companion save.
+  static bool waitingForCompanion = false, waitingForBot = false;
+  if (!waitingForBot) {
+    waitingForCompanion = bootProfile.has(Role::Companion) &&
+                          rolePhase(Role::Companion) == RolePhase::Running &&
+                          !companionPrepareFlush(!waitingForCompanion);
+    if (waitingForCompanion) return false;
+  }
 #if defined(MESHCORE_ONCHIP_BOT) && MESHCORE_ONCHIP_BOT
-  if (!commandBotService().prepareLearnedFlush(!waiting)) pending = true;
+  waitingForBot = !commandBotService().prepareLearnedFlush(!waitingForBot);
+  if (waitingForBot) return false;
 #endif
-  waiting = pending;
-  if (waiting) return false;
   // A failed worker allocation falls through to normal synchronous checks.
   return !verification.start(allocateRoleStorage<FlushCheck>("state readback", bootProfile));
 }
