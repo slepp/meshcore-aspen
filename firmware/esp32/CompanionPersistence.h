@@ -201,13 +201,6 @@ public:
     hash.update(bytes, size); written += size;
     return size;
   }
-  bool finishContacts() {
-    uint8_t digest[32];
-    hash.finalize(digest, sizeof(digest));
-    append(digest, sizeof(digest));
-    flush();
-    return !failed;
-  }
   int read() override {
     if (!file_) return -1;
     const bool pending = file_->available() > 0;

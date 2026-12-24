@@ -3,6 +3,7 @@
 #include "CompanionPersistence.h"
 #include "ScopedFS.h"
 #include "FlushCheck.h"
+#include "ContactStage.h"
 #ifdef ONCHIP_CONTACT_RECOVERY_TEST
 #include "CompanionCheckpoint.h"
 namespace onchip {
@@ -104,6 +105,60 @@ static void acknowledge_contact_snapshot() {
   assert(live.get(store, first, 32, out) == 32 && !memcmp(out, second, 32));
   assert(live.get(store, fourth, 32, out) == 32 && !memcmp(out, first, 32));
   assert(!live.get(store, second, 32, out) && !live.get(store, third, 32, out));
+}
+
+static void contact_stage() {
+  using namespace onchip::companion_persistence;
+  namespace io = filesystem_test;
+  const auto saved = io::files;
+  ScopedFS fs(SPIFFS, "/companion");
+  const char *primary = "/companion/contacts3", *previous = "/companion/contacts3-prev";
+  const char *stage = "/companion/contacts3-writing";
+  Bytes rows(256 * ContactBytes);
+  auto save = [&]() {
+    ContactStage<256> table;
+    return table.write(rows.data(), rows.size()) == rows.size() && table.commit(fs);
+  };
+  assert(save() && save());
+  const auto original = io::files.at(primary);
+  assert(contactsCurrent(fs, 256));
+  rows[156 * ContactBytes + 72] = 1;
+  const auto before = io::bytesWritten;
+  assert(save() && contactsCurrent(fs, 256));
+  assert(io::bytesWritten - before == ContactBytes + 32);
+  assert(io::files.at(previous) == original && !io::files.count(stage));
+  assert(!memcmp(io::files.at(primary).data(), rows.data(), rows.size()));
+  const auto good = io::files.at(primary);
+  rows.back()++;
+  // A failed patch leaves the last published table readable. The next
+  // full write must also replace a partially written staging file.
+  io::writeLimit = 12;
+  assert(!save() && fs.failed() && io::files.at(primary) == good && contactsCurrent(fs, 256));
+  io::writeLimit = SIZE_MAX;
+  fs.clearErrors();
+  assert(save() && io::files.at(previous) == good && contactsCurrent(fs, 256));
+  // A damaged or missing primary must never make the fallback writable.
+  io::files.at(primary)[0] ^= 1;
+  io::writeLimit = 0;
+  assert(!save() && io::files.at(previous) == good);
+  io::files.erase(primary);
+  assert(!save() && io::files.at(previous) == good);
+  io::writeLimit = SIZE_MAX;
+  fs.clearErrors();
+  assert(save() && io::files.at(previous) == good && contactsCurrent(fs, 256));
+  // Detect corruption even when the write reports the requested size.
+  const auto last = io::files.at(primary);
+  rows[0]++;
+  io::afterFlush = [] { io::files.at("/companion/contacts3-writing")[1] ^= 1; };
+  assert(!save() && io::files.at(primary) == last);
+  io::afterFlush = nullptr;
+  assert(save() && contactsCurrent(fs, 256));
+  for (unsigned i = 0; i < 16; ++i) ++rows[i * ContactBytes];
+  const auto full = io::bytesWritten;
+  assert(save() && io::bytesWritten - full == rows.size() + 32);
+  rows.resize(rows.size() - ContactBytes);
+  assert(save() && contactsCurrent(fs, 256) && io::files.at(primary).size() == rows.size() + 32);
+  io::files = saved;
 }
 
 static void saved_clients() {
@@ -214,6 +269,7 @@ static void companion_checkpoint() {
     assert(index.mayHave(third));
     filesystem_test::files = saved;
   }
+  contact_stage();
   saved_clients();
   for (auto prefix : {"/room", "/repeater"}) {
     ScopedFS fs(SPIFFS, prefix);

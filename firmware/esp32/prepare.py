@@ -656,25 +656,18 @@ int OnchipCompanion::searchChannelsByHash(const uint8_t* hash, mesh::GroupChanne
                 start = text.index("void DataStore::saveContacts(")
                 end = text.index("\nvoid DataStore::loadChannels(", start)
                 save = text[start:end].replace("void DataStore::saveContacts(", "bool DataStore::saveContacts(")
+                save = replace_once(save, 'File file = openWrite(_getContactsChannelsFS(), "/contacts3");',
+                                    'onchip::companion_persistence::ContactStage<MAX_CONTACTS> file;')
                 save = replace_once(save, "      if (!success) break; // write failed",
-                                    "      if (!success) { file.close(); return false; }")
+                                    "      if (!success) return false;")
                 save = replace_once(save, "    file.close();\n  }\n}",
-                                    "    file.flush();\n    file.close();\n    return true;\n  }\n  return false;\n}")
-                save = replace_once(save, '"/contacts3"', '"/contacts3-writing"')
-                save = replace_once(save, "    uint32_t idx = 0;",
-                                    "    onchip::companion_persistence::CheckedStream checked(file);\n    uint32_t idx = 0;")
-                save = save.replace("file.write(", "checked.write(")
-                save = replace_once(save, "    file.flush();",
-                                    "    if (!checked.finishContacts()) { file.close(); return false; }")
-                save = replace_once(save, "    return true;",
-                                    '    return onchip::companion_persistence::publish(*_getContactsChannelsFS(), "/contacts3-writing", "/contacts3",\n'
-                                    '        [&](const char *name) { return onchip::companion_persistence::contactsStatus(*_getContactsChannelsFS(), name, MAX_CONTACTS); });')
+                                    "    return file.commit(*_getContactsChannelsFS());\n  }\n  return false;\n}")
                 text = text[:start] + save + text[end:]
                 text = replace_once(text, 'File file = openRead(_getContactsChannelsFS(), "/contacts3");',
                                     'const char *name = onchip::companion_persistence::contactsValid(*_getContactsChannelsFS(), "/contacts3", MAX_CONTACTS) ? "/contacts3" : "/contacts3-prev";\n'
                                     'if (!onchip::companion_persistence::contactsValid(*_getContactsChannelsFS(), name, MAX_CONTACTS)) return;\n'
                                     'File file = openRead(_getContactsChannelsFS(), name);')
-                text = '#include "CompanionPersistence.h"\n' + text
+                text = '#include "ContactStage.h"\n' + text
                 # ESP32 blob methods retain the existing per-key authority and raw export interface.
                 start_blob = text.index("uint8_t DataStore::getBlobByKey(", text.index("inline void makeBlobPath("))
                 section = text[start_blob:]

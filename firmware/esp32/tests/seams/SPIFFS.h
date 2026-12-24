@@ -19,7 +19,7 @@ inline std::atomic<size_t> readLimit{std::numeric_limits<size_t>::max()};
 inline std::string readLimitPrefix;
 inline unsigned long readDelayMs = 0;
 inline unsigned long existsDelayMs = 0;
-inline size_t bytesRead = 0, readCalls = 0, largestRead = 0;
+inline size_t bytesWritten = 0, bytesRead = 0, readCalls = 0, largestRead = 0;
 inline bool appendOnRead = false;
 inline void (*afterWrite)() = nullptr, (*afterFlush)() = nullptr;
 inline void (*step)(const char *) = nullptr;
@@ -48,6 +48,7 @@ public:
       bytes.resize(offset + size);
     memcpy(bytes.data() + offset, data, size);
     offset += size;
+    bytesWritten += size;
     if (afterWrite) afterWrite();
     checkpoint("file.after-write");
     return size;
