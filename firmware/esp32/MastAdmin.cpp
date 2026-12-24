@@ -16,6 +16,7 @@
 #include "BotSettings.h"
 #include "CommandBot.h"
 #include "CompanionSessions.h"
+#include "CompanionPersistence.h"
 #include "Runtime.h"
 #include "Syslog.h"
 #include "Management.h"
@@ -2505,6 +2506,7 @@ void MastAdmin::acknowledged(uint32_t ticket, bool transmitted) {
     return;
   }
   armed_ = true;
+  if (effect_ == Effect::Save) savedAdverts_ = checkpointAdvertsWritten().load();
   // Let the reply leave TCP before an operation can drop its connection.
   readyAt_ = millis() + ((effect_ == Effect::Wifi || effect_ == Effect::Reboot) ? 500 : 0);
 }
@@ -2685,8 +2687,15 @@ void MastAdmin::loop() {
     else snprintf(outcome_, sizeof(outcome_), "Error: filesystem check failed (%s)", esp_err_to_name(result));
 #endif
   } else if (effect_ == Effect::Reboot || effect_ == Effect::Save) {
-#ifdef ARDUINO_ARCH_ESP32
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_CONTACT_RECOVERY_TEST)
     if (!runtimeFlushReady()) {
+      // Only verified advert writes extend a manual save. A reboot keeps
+      // its original deadline even during a large import.
+      const uint32_t written = checkpointAdvertsWritten().load();
+      if (effect_ == Effect::Save && written != savedAdverts_) {
+        savedAdverts_ = written;
+        admittedAt_ = now;
+      }
       strcpy(outcome_, effect_ == Effect::Save ? "Saving contacts" : "Saving contacts before reboot");
       return;
     }

@@ -297,12 +297,15 @@ static void companion_checkpoint() {
         filesystem_test::step = nullptr;
       }
     };
+    // Keep the injected read failure on the advert through worker and final checks.
+    filesystem_test::readLimitPrefix = "/companion/bl";
     MastAdmin::Reply reboot;
     f.management.admin().execute("reboot", reboot);
     assert(strstr(reboot.text, "Accepted reboot"));
     f.management.admin().acknowledged(reboot.ticket, true);
     f.step(70);
     assert(f.action("job").find("companion advert blob flush failed; reboot cancelled") != std::string::npos);
+    filesystem_test::readLimitPrefix.clear();
     filesystem_test::readLimit = std::numeric_limits<size_t>::max();
     assert(filesystem_test::files.at(std::string("/companion/bp/") + prefix) == oldBlob);
     filesystem_test::files[primary].resize(3);
@@ -361,6 +364,37 @@ static void companion_checkpoint() {
     filesystem_test::step = nullptr;
     filesystem_test::writeLimit = std::numeric_limits<size_t>::max();
     assert(companionFlush());
+    // Only successful advert writes buy more time for a manual save.
+    struct Writer {
+      bool ok = true;
+      bool putBlobByKey(const uint8_t *, int, const uint8_t *, int) { return ok; }
+    } writer;
+    onchip::CompanionAdvertCache<1> batch;
+    assert(batch.put(caller.self_id.pub_key, 32, lastAdvert.data(), lastAdvert.size()));
+    auto &admin = f.management.admin();
+    const auto timedRequest = [&](const char *cmd) {
+      MastAdmin::Reply reply;
+      admin.execute(cmd, reply);
+      assert(reply.ticket);
+      admin.acknowledged(reply.ticket, true);
+      timeMs += 20000;
+      assert(batch.writeTo(writer) == writer.ok);
+      admin.loop();
+      assert(f.action("job").find("Saving contacts") == 0);
+      timeMs += 15000;
+      admin.loop();
+      return f.action("job");
+    };
+    assert(timedRequest("state save") == "State saved");
+    writer.ok = false;
+    assert(timedRequest("state save").find("Error: effect timed out") == 0);
+    writer.ok = true;
+    assert(batch.writeTo(writer));
+    admin.loop();
+    assert(f.action("job").find("Error: effect timed out") == 0);
+    assert(runtimeFlushReady()); // Drain the completed readback after timeout.
+    assert(timedRequest("reboot").find("Error: effect timed out") == 0);
+    assert(runtimeFlushReady());
     committed = filesystem_test::files;
     for (const auto &entry : committed)
       assert(entry.first.size() <= 31 && entry.first.rfind("/companion/bp/", 0) != 0);

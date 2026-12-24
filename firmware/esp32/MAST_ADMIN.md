@@ -131,8 +131,11 @@ leaves the service off.
 
 Use `state save` to save contacts and native role state before maintenance.
 While `job` reports `Saving contacts`, the radio continues handling traffic.
-Wait for `State saved` before disconnecting power. `reboot` performs the
-same save before restarting.
+A large import of signed adverts can take several minutes. Each verified
+advert write gives a manual save another 30 seconds to finish. Wait for
+`State saved` before disconnecting power. Finish large imports with
+`state save` before requesting a reboot or firmware update. Those requests
+keep their original time limits.
 
 `storage status` reports filesystem space. If saves report an I/O error, make
 an [encrypted backup](../../NODE_BACKUP.md) before running `storage check`

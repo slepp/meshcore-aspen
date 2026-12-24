@@ -9,6 +9,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cerrno>
+#include <atomic>
 
 namespace onchip {
 // Metadata imported by an app often has no signed advert. On SPIFFS an
@@ -53,6 +54,12 @@ public:
   }
 };
 
+// Dispatch only needs to know whether the checkpoint worker made progress.
+inline std::atomic<uint32_t> &checkpointAdvertsWritten() {
+  static std::atomic<uint32_t> count{0};
+  return count;
+}
+
 // Latest signed advert per contact, owned by the companion's dispatch loop.
 template<unsigned Limit> class CompanionAdvertCache {
   struct Entry { uint8_t key[32]{}, bytes[255]{}, size = 0; } entries_[Limit]{};
@@ -83,8 +90,11 @@ public:
     for (auto &entry : entries_) if (entry.size && !memcmp(entry.key, key, 32)) entry.size = 0;
   }
   template<class Store> bool writeTo(Store &store) const {
-    for (const auto &entry : entries_)
-      if (entry.size && !store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;
+    for (const auto &entry : entries_) {
+      if (!entry.size) continue;
+      if (!store.putBlobByKey(entry.key, 32, entry.bytes, entry.size)) return false;
+      ++checkpointAdvertsWritten();
+    }
     return true;
   }
   // A newer advert or a recycled slot must survive completion of an older save.
