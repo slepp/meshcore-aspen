@@ -262,7 +262,7 @@ func TestPublicIdentityHandshakeRenewalAndWill(t *testing.T) {
 	server, address := startIdentityReceiver(t, now)
 	reader := connectTestClient(t, address, "test-reader", "test-password")
 	topic := "meshcore/YYC/" + strings.ToUpper(id.String())
-	statuses := subscribe(t, reader, topic+"/status")
+	statuses := subscribeLive(t, reader, topic+"/status")
 	packets := subscribe(t, reader, topic+"/packets")
 	o, err := New(id.String(), Config{URL: "tcp://" + address, Format: PublicFormat, IATA: "YYC", Audience: "internal-observer-test", Sign: id.Sign, Logger: quietLogger()})
 	if err != nil {
@@ -325,7 +325,7 @@ func TestPublicGracefulShutdownPreservesOfflineTimestamp(t *testing.T) {
 	_, address := startIdentityReceiver(t, now)
 	reader := connectTestClient(t, address, "test-reader", "test-password")
 	topic := "meshcore/YYC/" + strings.ToUpper(id.String()) + "/status"
-	statuses := subscribe(t, reader, topic)
+	statuses := subscribeLive(t, reader, topic)
 	o, err := New(id.String(), Config{URL: "tcp://" + address, Format: PublicFormat,
 		IATA: "YYC", Audience: "internal-observer-test", Sign: id.Sign, Logger: quietLogger()})
 	if err != nil {
@@ -342,8 +342,8 @@ func TestPublicGracefulShutdownPreservesOfflineTimestamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	offline := decodeObject(t, receive(t, statuses).payload)
-	if offline["status"] != "offline" || offline["timestamp"] == online["timestamp"] {
-		t.Fatal("shutdown did not publish its current offline timestamp")
+	if online["status"] != "online" || offline["status"] != "offline" || offline["timestamp"] != now().UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("unexpected shutdown transition: %v to %v at %v", online["status"], offline["status"], offline["timestamp"])
 	}
 	select {
 	case <-statuses:
@@ -394,7 +394,7 @@ func TestApprovedInternalBroker(t *testing.T) {
 	t.Cleanup(func() { reader.Disconnect(100) })
 	topic := "meshcore/YYC/" + strings.ToUpper(id.String())
 	packets := subscribe(t, reader, topic+"/packets")
-	statuses := subscribe(t, reader, topic+"/status")
+	statuses := subscribeLive(t, reader, topic+"/status")
 	o, err := New(id.String(), Config{URL: "tcp://" + address, Username: username, Password: password,
 		Format: PublicFormat, IATA: "YYC", Origin: "Internal observer wire test", Logger: quietLogger()})
 	if err != nil {

@@ -55,8 +55,23 @@ type message struct {
 
 func subscribe(t *testing.T, client mqtt.Client, topic string) <-chan message {
 	t.Helper()
+	return subscribeWithReplay(t, client, topic, true)
+}
+
+// The broker can replay a retained status after SUBACK, alongside its live
+// delivery. Check live transitions separately from a late subscriber's replay.
+func subscribeLive(t *testing.T, client mqtt.Client, topic string) <-chan message {
+	t.Helper()
+	return subscribeWithReplay(t, client, topic, false)
+}
+
+func subscribeWithReplay(t *testing.T, client mqtt.Client, topic string, replay bool) <-chan message {
+	t.Helper()
 	messages := make(chan message, 32)
 	token := client.Subscribe(topic, 1, func(_ mqtt.Client, m mqtt.Message) {
+		if !replay && m.Retained() {
+			return
+		}
 		messages <- message{m.Topic(), append([]byte(nil), m.Payload()...), m.Retained()}
 	})
 	if !token.WaitTimeout(3*time.Second) || token.Error() != nil {
@@ -93,7 +108,7 @@ func TestPublishesRFLocalAndMalformedFrames(t *testing.T) {
 	broker := startTestBroker(t, "127.0.0.1:0")
 	client := connectTestClient(t, broker.Addr().String(), "", "")
 	topic := "meshcore/" + testIdentity
-	messages := subscribe(t, client, topic+"/#")
+	messages := subscribeLive(t, client, topic+"/#")
 	o := newTestObserver(t, broker.Addr().String(), 8)
 	if status := receive(t, messages); status.topic != topic+"/status" || string(status.payload) != "online" {
 		t.Fatalf("unexpected startup status: %+v", status)
