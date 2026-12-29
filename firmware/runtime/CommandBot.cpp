@@ -14,6 +14,7 @@
 #include "RoleStorage.h"
 #include "ReplyRouting.h"
 #include "BotLearnedState.h"
+#include "CheckpointTask.h"
 #include "MastAdmin.h"
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
@@ -257,7 +258,7 @@ struct CommandBot::Core : mesh::Mesh {
   BotMeshPolicy meshPolicy;
   uint32_t meshGrant = 1;
   BotRepeaterPolicy repeaterPolicy;
-#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST) || defined(BOT_HOST_RUNNER)
   struct FloodSave {
     BotRepeaterPolicy policy;
     uint32_t elapsed = 0;
@@ -1047,7 +1048,7 @@ struct CommandBot::Core : mesh::Mesh {
     owner.fault("Repeater discovery cooldown could not be saved; active cooldown still applies");
   }
   bool savingCooldown() {
-#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST) || defined(BOT_HOST_RUNNER)
     floodWriter.finish(false, [&](const FloodSave &save, bool ok) {
       ++stats.cooldownWrites;
       stats.cooldownPeakMs = std::max(stats.cooldownPeakMs, save.elapsed);
@@ -1065,7 +1066,7 @@ struct CommandBot::Core : mesh::Mesh {
     }
     repeaterPolicy.targets[index].lastFloodUtc = tag;
     repeaters[index].flooded = true; repeaters[index].floodAt = millis();
-#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST) || defined(BOT_HOST_RUNNER)
     auto *copy = allocateRoleStorage<FloodSave>("repeater discovery cooldown");
     if (copy) copy->policy = repeaterPolicy;
     if (floodWriter.start(copy)) {

@@ -3562,6 +3562,7 @@ static void native_repeater_monitor() {
         }
       }
       assert(unsavedFloods == 1);
+      assert(restart.bot.counters().cooldownWrites == 1);
       BotRepeaterPolicy retained;
       assert(loadBotRepeaterPolicy(retained) && retained.enabled &&
              retained.targets[0].lastFloodUtc == 0);
