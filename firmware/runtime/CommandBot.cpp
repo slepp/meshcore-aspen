@@ -257,6 +257,19 @@ struct CommandBot::Core : mesh::Mesh {
   BotMeshPolicy meshPolicy;
   uint32_t meshGrant = 1;
   BotRepeaterPolicy repeaterPolicy;
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+  struct FloodSave {
+    BotRepeaterPolicy policy;
+    uint32_t elapsed = 0;
+    bool write() {
+      const uint32_t start = millis();
+      const bool ok = saveBotRepeaterPolicy(policy);
+      elapsed = millis() - start;
+      return ok;
+    }
+  };
+  CheckpointTask<FloodSave> floodWriter;
+#endif
   struct RepeaterState {
     BotRepeaterSnapshot snapshot{};
     uint64_t sampledMs = 0, requestedMs = 0;
@@ -323,6 +336,7 @@ struct CommandBot::Core : mesh::Mesh {
     bool replyDeferred = false;
     BotAction replyAction{};
     uint32_t replyRetryAt = 0, replyUntil = 0;
+    bool waitingForCooldown = false;
     bool repeaterCommandWaiting = false;
     bool repeaterCommandRepair = false, repeaterCommandRepaired = false;
     char repeaterCliPrefix[3]{};
@@ -381,6 +395,7 @@ struct CommandBot::Core : mesh::Mesh {
   uint32_t scheduledGeneration = 0, scheduledAt = 0;
   bool discovery = false, discoverySent = false;
   uint32_t discoveryAt = 0;
+  bool scheduledDeferred = false;
   bool eventRateSet = false, connectivityKnown = false, nodeKnown = false;
   BotNodeSnapshot previousEventNode{};
   Seen eventSeen[16]{};
@@ -485,6 +500,11 @@ struct CommandBot::Core : mesh::Mesh {
       slot->used = true; slot->at = now; memcpy(slot->request, original.request, 16);
     }
   }
+  bool scheduledActive() const {
+    for (const auto &job : invocations)
+      if (job.used && job.event.kind == BotEvent::Scheduled) return true;
+    return false;
+  }
   void statusEvents() {
     if (!initialized || initializing || administratorBlocked || sourceResultReady) return;
     if (sampledGeneration != owner.worker_.sourceGeneration()) {
@@ -495,11 +515,20 @@ struct CommandBot::Core : mesh::Mesh {
     owner.nodeSnapshot(event.node);
     const auto snapshot = event.node;
     if (scheduledGeneration != owner.worker_.runtimeGeneration(BotWorker::Lua)) {
-      scheduledGeneration = owner.worker_.runtimeGeneration(BotWorker::Lua); scheduledAt = millis();
+      scheduledGeneration = owner.worker_.runtimeGeneration(BotWorker::Lua);
+      scheduledAt = millis(); scheduledDeferred = false;
     }
     const uint32_t seconds = owner.worker_.scheduleSeconds();
+    // A radio request can outlive the period. Leave one tick due until
+    // the event releases its slot, then resume from the actual start.
     if (seconds && uint32_t(millis() - scheduledAt) >= seconds * 1000) {
-      scheduledAt = millis(); // Never catch up missed periods after a stall.
+      if (scheduledActive()) {
+        if (!scheduledDeferred) ++stats.scheduledDeferred;
+        scheduledDeferred = true;
+        return;
+      }
+      scheduledDeferred = false;
+      scheduledAt = millis();
       event.kind = BotEvent::Scheduled;
       event.runtimeMask = 1u << BotWorker::Lua;
       emit(event);
@@ -880,7 +909,8 @@ struct CommandBot::Core : mesh::Mesh {
       for (auto &contact : contacts) {
         if (contact.used && contact.id.matches(key)) { known = true; break; }
         if (!slot && !contact.used) slot = &contact;
-        if (!recyclable && !contact.observed && !contactActive(contact) && repeaterIndex(contact.id.pub_key) < 0)
+        if (!recyclable && !contact.observed && !contact.id.isHashMatch(hash) &&
+            !contactActive(contact) && repeaterIndex(contact.id.pub_key) < 0)
           recyclable = &contact;
       }
       if (known) continue;
@@ -902,8 +932,17 @@ struct CommandBot::Core : mesh::Mesh {
     }
     return false;
   }
-  int searchPeersByHash(const uint8_t *hash) override {
+#ifdef MESH_PACKET_ENGINE_API
+  int recoverPeersByHash(const uint8_t *hash) override {
+    const auto before = contactsRecovered;
     recoverContacts(hash);
+    return contactsRecovered == before ? 0 : searchPeersByHash(hash);
+  }
+#endif
+  int searchPeersByHash(const uint8_t *hash) override {
+#ifndef MESH_PACKET_ENGINE_API
+    recoverContacts(hash);
+#endif
     int count = 0;
     for (unsigned i = 0; i < 16; ++i)
       if (contacts[i].used && contacts[i].id.isHashMatch(hash))
@@ -1004,11 +1043,44 @@ struct CommandBot::Core : mesh::Mesh {
       if (repeaterPolicy.targets[i].used && !strcmp(alias, repeaterPolicy.targets[i].alias)) return int(i);
     return -1;
   }
-  void recordRepeaterFlood(unsigned index, uint32_t tag) {
+  void cooldownFailed() {
+    owner.fault("Repeater discovery cooldown could not be saved; active cooldown still applies");
+  }
+  bool savingCooldown() {
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    floodWriter.finish(false, [&](const FloodSave &save, bool ok) {
+      ++stats.cooldownWrites;
+      stats.cooldownPeakMs = std::max(stats.cooldownPeakMs, save.elapsed);
+      if (!ok) cooldownFailed();
+    });
+    return floodWriter.busy();
+#else
+    return false;
+#endif
+  }
+  bool prepareFlood(Invocation &job, unsigned index, uint32_t tag) {
+    if (savingCooldown()) {
+      failRepeater(job, BotRepeaterError::Busy, "Previous discovery cooldown still saving");
+      return false;
+    }
     repeaterPolicy.targets[index].lastFloodUtc = tag;
     repeaters[index].flooded = true; repeaters[index].floodAt = millis();
-    if (!saveBotRepeaterPolicy(repeaterPolicy))
-      owner.fault("Repeater discovery cooldown could not be saved; active cooldown still applies");
+#if defined(ARDUINO_ARCH_ESP32) || defined(ONCHIP_BOT_RUNTIME_TEST)
+    auto *copy = allocateRoleStorage<FloodSave>("repeater discovery cooldown");
+    if (copy) copy->policy = repeaterPolicy;
+    if (floodWriter.start(copy)) {
+      // No packet or airtime reservation until the write has completed.
+      job.io.grant = repeaterGrant;
+      job.repeaterTag = tag;
+      memcpy(job.io.principal, repeaterPolicy.targets[index].key, 32);
+      job.waitingForCooldown = true;
+      return false;
+    }
+    cooldownFailed();
+#else
+    if (!saveBotRepeaterPolicy(repeaterPolicy)) cooldownFailed();
+#endif
+    return true;
   }
   BotRepeaterSnapshot repeaterSnapshot(unsigned index) const {
     auto snapshot = repeaters[index].snapshot;
@@ -1196,6 +1268,8 @@ struct CommandBot::Core : mesh::Mesh {
     finishRadio(job);
   }
   void startRepeater(Invocation &job) {
+    const bool prepared = job.waitingForCooldown;
+    job.waitingForCooldown = false;
     for (const auto &waiting : invocations)
       if (waiting.used && waiting.ioPending && (waiting.findPathWaiting || waiting.repeaterCommandWaiting)) {
         if (job.io.kind == BotIoRequest::RepeaterNext) finishRadio(job);
@@ -1231,6 +1305,10 @@ struct CommandBot::Core : mesh::Mesh {
       if (repeaterPolicy.targets[i].used && !strcmp(job.io.key, repeaterPolicy.targets[i].alias))
         index = int(i);
     if (index < 0) { failRepeater(job, BotRepeaterError::Unavailable, "Repeater alias is not configured by the owner"); return; }
+    if (prepared && (memcmp(job.io.principal, repeaterPolicy.targets[index].key, 32) ||
+                     job.repeaterTag != repeaterPolicy.targets[index].lastFloodUtc)) {
+      failRepeater(job, BotRepeaterError::Cancelled, "Repeater changed during discovery save"); return;
+    }
     job.result.repeater = repeaterSnapshot(unsigned(index));
     if (!repeaterPolicy.targetEnabled(unsigned(index))) {
       finishRadio(job, "Repeater target disabled; enable it with bot repeaters enable ALIAS on"); return;
@@ -1248,9 +1326,9 @@ struct CommandBot::Core : mesh::Mesh {
     if (!owner.radio_.queuedReady() || owner.radio_.hasPendingWork()) {
       failRepeater(job, BotRepeaterError::Busy, "Shared modem is busy; repeater request was not sent"); return;
     }
-    uint32_t tag = 0;
+    uint32_t tag = prepared ? job.repeaterTag : 0;
     uint32_t earliest = 0, latest = 0;
-    if (!trustedNetworkTime(earliest, latest) || !messageTimestamp(tag)) {
+    if (!trustedNetworkTime(earliest, latest) || (!prepared && !messageTimestamp(tag))) {
       failRepeater(job, BotRepeaterError::Clock, "Repeater polling requires a trusted clock"); return;
     }
     auto *contact = repeaterContact(unsigned(index));
@@ -1260,17 +1338,18 @@ struct CommandBot::Core : mesh::Mesh {
     auto &state = repeaters[unsigned(index)];
     const bool flood = repeaterNeedsFlood(unsigned(index));
     const uint32_t discoveryMs = repeaterPolicy.discoverySeconds * 1000;
-    if (flood && state.flooded && uint32_t(millis() - state.floodAt) < discoveryMs) {
+    if (flood && !prepared && state.flooded && uint32_t(millis() - state.floodAt) < discoveryMs) {
       state.due = state.floodAt + discoveryMs;
       failRepeater(job, BotRepeaterError::NotDue, "Repeater flood discovery cooldown is not due"); return;
     }
     const uint32_t lastFlood = repeaterPolicy.targets[unsigned(index)].lastFloodUtc;
-    if (flood && lastFlood && uint64_t(tag) < uint64_t(lastFlood) + repeaterPolicy.discoverySeconds) {
+    if (flood && !prepared && lastFlood && uint64_t(tag) < uint64_t(lastFlood) + repeaterPolicy.discoverySeconds) {
       const uint32_t remaining = uint32_t(std::min<uint64_t>(repeaterPolicy.discoverySeconds,
           uint64_t(lastFlood) + repeaterPolicy.discoverySeconds - tag));
       state.due = millis() + remaining * 1000;
       failRepeater(job, BotRepeaterError::NotDue, "Repeater flood cooldown persists across restarts"); return;
     }
+    if (flood && !prepared && !prepareFlood(job, unsigned(index), tag)) return;
     uint8_t secret[32]{}, data[13]{};
     self_id.calcSharedSecret(secret, contact->id);
     memcpy(data, &tag, 4);
@@ -1285,7 +1364,6 @@ struct CommandBot::Core : mesh::Mesh {
                   packet, contact->id.pub_key)) {
       releasePacket(packet); failRepeater(job, BotRepeaterError::Capacity, capacityError); return;
     }
-    if (flood) recordRepeaterFlood(unsigned(index), tag);
     job.repeaterIndex = int8_t(index); job.repeaterTag = tag;
     job.repeaterResponse = false; job.io.grant = repeaterGrant; job.outbound = packet;
     job.result.repeater.error = BotRepeaterError::None;
@@ -2085,6 +2163,7 @@ struct CommandBot::Core : mesh::Mesh {
     if (!owner.worker_.completeRadio(invocation.result))
       reject("Native radio completion ownership lost");
     invocation.ioPending = false; invocation.outbound = nullptr;
+    invocation.waitingForCooldown = false;
     invocation.findPathWaiting = invocation.repeaterCommandWaiting = false;
     if (error && (invocation.io.kind == BotIoRequest::Trace ||
                   (invocation.io.kind == BotIoRequest::Wait && invocation.io.waitKind == BotIoRequest::TraceWait)))
@@ -2525,6 +2604,8 @@ struct CommandBot::Core : mesh::Mesh {
         job.adminTicket = reply.ticket;
         finishRadio(job);
 #endif
+      } else if (job.waitingForCooldown) {
+        if (!savingCooldown()) startRepeater(job);
       } else if (job.repeaterCommandWaiting) {
         startRepeaterCommand(job);
       } else if (job.findPathWaiting) {
@@ -3785,7 +3866,7 @@ uint32_t CommandBot::hostWaitMs() const {
   }
   if (core_->reminderActive) botEarlier(wait, now, core_->reminderDeadline);
   const uint32_t scheduled = worker_.scheduleSeconds();
-  if (scheduled && core_->initialized && !core_->administratorBlocked && !core_->sourceResultReady)
+  if (scheduled && !core_->scheduledActive() && core_->initialized && !core_->administratorBlocked && !core_->sourceResultReady)
     botEarlier(wait, now, core_->scheduledAt + scheduled * 1000);
   for (const auto &entry : core_->ownerSends)
     if (entry.used && entry.state < 4) botEarlier(wait, now, entry.at + 45000);
@@ -3835,6 +3916,7 @@ void CommandBot::loop() {
   worker_.expireDataUpload(now);
   core_->expireLearned();
   core_->checkpointLearned();
+  core_->savingCooldown();
   if (core_->initializing && core_->initializationRetryAt &&
       int32_t(millis() - core_->initializationRetryAt) >= 0 && !worker_.busy()) {
     core_->initializationRetryAt = 0;
@@ -4179,7 +4261,7 @@ bool CommandBot::setEventAccess(uint8_t mask) {
   if (!saveBotEventAccess(mask)) { fault("Event grant commit/readback failed; live events disabled"); return false; }
   if (core_) {
     core_->connectivityKnown = core_->nodeKnown = false;
-    core_->scheduledAt = millis();
+    core_->scheduledAt = millis(); core_->scheduledDeferred = false;
     return worker_.setEventAccess(mask);
   }
   return true;
@@ -4321,6 +4403,13 @@ void CommandBot::repeaterCommand(const char *command, char *reply, size_t capaci
     out.finish();
     return;
   }
+  // A stale worker snapshot must never overwrite an operator edit.
+  const auto saving = [&]() {
+    if (!core_->savingCooldown()) return false;
+    error("saving discovery cooldown; retry repeater configuration shortly");
+    return true;
+  };
+  if (strcmp(action, "group") && saving()) return;
   auto candidate = core_->repeaterPolicy;
   if (!strcmp(action, "group")) {
     const char *name = strtok_r(nullptr, " ", &cursor);
@@ -4334,6 +4423,7 @@ void CommandBot::repeaterCommand(const char *command, char *reply, size_t capaci
       TextOut out{reply, capacity};
       out.add(group->name); out.add("="); addGroupMembers(out, candidate, *group); out.finish(); return;
     }
+    if (saving()) return;
     if (!strcmp(members, "-")) {
       if (!group) { error("repeater group is not configured"); return; }
       *group = {};

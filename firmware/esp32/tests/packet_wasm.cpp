@@ -26,6 +26,21 @@ uint64_t onchipBotVmTestClock() {
 struct TestHost final : PacketServiceHost {
   Reports reports;
   TestHost() { assert(reports.begin()); }
+  uint32_t flashWait = 0;
+  bool active = false;
+  void beginInvocation() override {
+    assert(!active);
+    now += flashWait;
+    active = true;
+  }
+  void endInvocation() override {
+    assert(active);
+    active = false;
+  }
+  void fault(const char *engine, const Metadata &m, Fault f) override {
+    assert(!active);
+    PacketServiceHost::fault(engine, m, f);
+  }
   void beginReports() override { reports.start(); }
   bool report(uint8_t slot, const void *data, size_t size) override { return reports.stage(slot, data, size); }
   void commitReports() override { reports.commit(); }
@@ -291,6 +306,9 @@ static void repeater_snr() {
   assert(engine.load(guest.data(), guest.size(), error, sizeof(error)));
   TestHost host; Pipeline pipeline(host);
   assert(pipeline.attach(engine, {"snr", 1, 100000, 20000, ReadSystem | PublishReport}) == Registration::Attached);
+  // A flash erase before every measured call must not consume guest time.
+  // The independent deadline test still traps after 200 us inside a call.
+  host.flashWait = 51702;
   uint32_t maxFuel = 0;
   const auto receive = [&](unsigned hop, int snr, unsigned width = 3, unsigned route = 1,
                            unsigned flags = 0) {
@@ -305,7 +323,9 @@ static void repeater_snr() {
     const std::vector<uint8_t> original(bytes, bytes + length);
     auto m = metadata(); m.snrQuarterDb = snr; m.rssi = -85;
     m.local = flags == 1; m.reflectionOrigin = flags == 2; m.engineOrigin = flags == 3;
+    const auto before = host.now;
     const auto result = pipeline.process(m, bytes, length, Capacity);
+    assert(!host.active && host.now - before == host.flashWait);
     if (!pipeline.enabled(0)) fprintf(stderr, "SNR fault=%u fuel=%u error=%s\n",
       unsigned(host.errors.back()), engine.stats().instructions, engine.stats().error);
     assert(result == Decision::Continue && pipeline.enabled(0));

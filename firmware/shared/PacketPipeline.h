@@ -81,6 +81,10 @@ public:
   // retain an engine-origin tag and use the normal scheduler/airtime budgets.
   virtual bool admit(const Metadata &, const Emission *, uint8_t count) = 0;
   virtual bool system(SystemInfo &) { return false; }
+  // Reserve platform resources before starting the guest clock. Release
+  // them after the final deadline check, including on a trap or timeout.
+  virtual void beginInvocation() {}
+  virtual void endInvocation() {}
   virtual void beginReports() {}
   virtual bool report(uint8_t, const void *, size_t) { return false; }
   virtual void commitReports() {}
@@ -319,6 +323,7 @@ public:
       auto &entry = entries_[i];
       if (!entry.enabled || !(entry.budget.stages & stageMask(metadata.stage))) continue;
       ++entry.calls;
+      host_.beginInvocation();
       Call call(host_, candidate_, candidateLength, capacity, emissions_, emissionCount,
                 entry.budget, !metadata.engineOrigin && !metadata.reflectionOrigin &&
                 !metadata.local, plaintext, phy_, hasPhy, i);
@@ -330,6 +335,7 @@ public:
         for (uint8_t j = 0; j < emissionCount; ++j)
           call.fail(validate(metadata, emissions_[j].bytes, emissions_[j].length, true));
       call.consume(0);
+      host_.endInvocation();
       if (recursion_) call.fail(Fault::Reentrant);
       if (result == Decision::Failed) call.fail(Fault::Execution);
       if (result != Decision::Continue && result != Decision::Drop && result != Decision::Failed)

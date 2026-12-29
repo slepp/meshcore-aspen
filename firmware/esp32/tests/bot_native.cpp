@@ -3462,8 +3462,16 @@ static void native_repeater_monitor() {
   f.bot.repeaterCommand(command, reply, sizeof(reply));assert(!strncmp(reply, "Saved/applied", 13) && f.bot.jobsInUse());
   f.bot.repeaterCommand("enable other off", reply, sizeof(reply));assert(!strncmp(reply, "Saved/applied", 13) && f.bot.jobsInUse());
   f.bot.repeaterCommand("remove other", reply, sizeof(reply));assert(!strncmp(reply, "Saved/applied", 13) && f.bot.jobsInUse());
-  timeMs += 31000; f.step();
+  const auto scheduledBefore = f.bot.counters();
+  timeMs += 15500; f.step();
+  assert(f.bot.jobsInUse() && f.bot.counters().eventsQueued == scheduledBefore.eventsQueued);
+  assert(f.bot.counters().eventsDropped == scheduledBefore.eventsDropped);
+  timeMs += 15500; f.step();
   assert(!f.bot.jobsInUse());
+  assert(f.bot.counters().scheduledDeferred == scheduledBefore.scheduledDeferred + 1);
+  assert(f.bot.counters().eventsQueued == scheduledBefore.eventsQueued + 1);
+  assert(f.bot.counters().eventsCompleted == scheduledBefore.eventsCompleted + 2);
+  assert(f.bot.counters().eventsDropped == scheduledBefore.eventsDropped);
   assert(f.bot.repeaterSnapshots(snapshots, BotRepeaterLimit) == 1 &&
          snapshots[0].available && !snapshots[0].fresh &&
          snapshots[0].error == BotRepeaterError::Timeout && snapshots[0].failures == 1);

@@ -47,6 +47,25 @@ static void native_contact_recovery() {
   }
   assert(collision && !collision->self_id.matches(peer.self_id.pub_key));
   const auto first = snapshot(peer), second = snapshot(*collision);
+#ifdef MESH_PACKET_ENGINE_API
+  {
+    Fixture f;
+    f.bot.setContactLookup(lookup);
+    f.start();
+    f.learn(peer);
+    saved = {second};
+    lookups = 0;
+    timeMs += 1500;
+    assert(f.command(peer, "!ping") == "Pong" && !lookups);
+    assert(f.command(*collision, "!ping") == "Pong" && lookups);
+    const auto recovered = lookups;
+    timeMs += 1500;
+    assert(f.command(*collision, "!ping") == "Pong" && lookups == recovered);
+    f.bot.stop();
+    filesystem_test::files.erase("/command-bot/learned-0");
+    filesystem_test::files.erase("/command-bot/learned-1");
+  }
+#endif
   saved = {first, second};
   lookups = 0;
   {

@@ -73,6 +73,7 @@ public:
   struct Counters {
     uint32_t malformed = 0, duplicates = 0, rejected = 0, vmFailures = 0,
              replies = 0, traces = 0, observationsDropped = 0;
+    uint32_t cooldownWrites = 0, cooldownPeakMs = 0, scheduledDeferred = 0;
     uint32_t eventsQueued = 0, eventsDropped = 0, eventsFailed = 0, eventsCompleted = 0;
     uint32_t senderLimited = 0, channelLimited = 0, globalLimited = 0,
              airtimeLimited = 0, busy = 0, notices = 0, noticesSuppressed = 0;

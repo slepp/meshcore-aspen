@@ -323,8 +323,10 @@ events.every(15, 'fleet_poll')
 `events.every(SECONDS, FUNCTION_NAME)` declares one handler during
 initialization, with a period of 15..86400 seconds. It receives
 `ctx.kind == 'scheduled'`, has no channel or reply route, and runs only under
-the owner's scheduled-event grant. Missed ticks are skipped, not replayed;
-there is no overlapping event or backlog. A source reload/restart starts a
+the owner's scheduled-event grant. If the previous scheduled handler is still
+waiting for a reply, one tick stays due. It runs once after the handler finishes
+and starts a new period. Missed periods never create a burst of requests.
+A source reload or restart starts a
 new cadence. `events.off('scheduled')` disables the subscription until reload
 and fences pending work; it does not change the saved owner grant.
 
@@ -372,8 +374,10 @@ Scheduled monitor polls flood each target at most once per discovery period,
 so a silent or offline repeater is not flooded every interval. The cooldown
 applies only to these background polls: `!rcmd`, `!rcmd-write`, `!find-path`,
 `!find-best-path` and other owner requests are never delayed by it and do not
-restart it. The poll's flood timestamp is kept in memory and saved before queue
-admission so the cooldown survives reboot. If saving fails, the request
+restart it. Aspen saves the flood timestamp on a storage worker before queue
+admission so the cooldown survives reboot. Radio dispatch continues during the
+write. The request retains its original deadline and Aspen checks the target,
+grant and radio readiness again before sending. If saving fails, the request
 proceeds and the cooldown remains active until restart; the storage error is
 logged. Restart does not recover
 volatile samples, attempt counters or pending requests, and cannot replay an

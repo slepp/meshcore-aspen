@@ -78,6 +78,7 @@ programs through the Management backend.
 | --- | --- |
 | `packet api` | Packet ABI, slot count, source/chunk limits, available runtimes, stage and service masks |
 | `packet phy` | Shared PHY controller state and accepted/applied request counts |
+| `packet guard` | Aspen flash waits of at least 1 ms, longest wait and longest callback in microseconds since startup |
 | `packet phy cancel` | Cancels the currently pending program-requested PHY change before it applies |
 | `packet SLOT status\|hash\|stats\|memory\|timing` | Slot `0` or `1`; saved/live enable state, fault text, selected SHA256, budgets/counters or runtime measurements |
 | `packet SLOT budget [STAGES FUEL US CAPS]` | Omit all four values to read. Decimal stage mask `1..255`, fuel `1..100000`, per-call microseconds `1..20000`, capabilities `0..15`; saved and applied immediately |
@@ -222,7 +223,10 @@ Registration accepts two engines, in registration order. Names are unique
 mask, a fuel budget of 1..100000 and a time budget of 1..20000 microseconds.
 Register realistic small budgets for a radio fast path. The time budget is
 per engine, per invocation, not a claim that the radio can tolerate a 20 ms
-callback on every packet.
+callback on every packet. On ESP32 with IDF 4, Aspen takes the flash
+operation mutex before starting the clock. This keeps a sector erase from
+suspending an in-memory callback. The deadline still includes the guest,
+native calls and validation. Fault handling and transmission run after release.
 
 The optional fifth budget field is a capability mask: `ReadSystem=1`,
 `WritePhy=2`, `ComposeOwned=4`. It defaults to zero. For example, append

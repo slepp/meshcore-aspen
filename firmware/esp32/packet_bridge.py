@@ -127,6 +127,7 @@ def mesh_header(text):
                    "#include <Dispatcher.h>\n#include <PacketEngineBridge.h>\n#define MESH_PACKET_ENGINE_API 1")
     text = replace(text, "  MeshTables* _tables;", """  MeshTables* _tables;
   OriginalPlaintext received_plaintext;
+  virtual int recoverPeersByHash(const uint8_t*) { return 0; }
   bool filterPlaintext(uint8_t type, bool composing, const Packet* packet,
                        const uint8_t* identity, uint8_t* data,
                        uint16_t& length, uint16_t capacity) {
@@ -189,6 +190,17 @@ def stage_advert_checks(mesh):
 
 def mesh_source(text):
     text = stage_advert_checks(text)
+    # Try the resident keys first. A short address collision may still
+    # require the companion after all resident candidates fail.
+    text = replace(text, "          for (int j = 0; j < num; j++) {", """          bool recovered = false;
+          for (int j = 0; ; ++j) {
+            if (j == num) {
+              if (recovered) break;
+              num = recoverPeersByHash(&src_hash);
+              if (!num) break;
+              recovered = true;
+              j = 0;
+            }""")
     text = replace(text, "        sendPacket(a1, 0, delay_millis);",
                    "        a1->_rssi = packet->_rssi;\n"
                    "        a1->_snr = packet->_snr;\n"

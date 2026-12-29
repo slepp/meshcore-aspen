@@ -118,6 +118,10 @@ void packetProgramCommand(const char *input, char *reply, size_t capacity, uint3
 #else
              "lua");
 #endif
+  } else if (!strcmp(input, "guard")) {
+    const auto &s = service->host.status();
+    snprintf(reply, capacity, "flash_waits_ge_1ms=%u wait_peak_us=%u invoke_peak_us=%u",
+             s.waits, s.waitPeakUs, s.invokePeakUs);
   } else if (!strcmp(input, "phy")) {
     const auto &s = service->host.status();
     snprintf(reply, capacity, "phy=%s accepted=%u applied=%u faults=%u last=%s",

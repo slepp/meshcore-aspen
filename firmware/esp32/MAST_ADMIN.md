@@ -719,7 +719,10 @@ Existing API readbacks and management transfer/journal formats are unchanged.
 ## Event grants
 
 Event subscriptions use `bot events MASK`: add bits 1 for startup, 2 for
-connectivity, 4 for messages and 8 for node status. `bot events 0` revokes all;
+connectivity, 4 for messages, 8 for node status and 16 for scheduled events.
+`bot scheduler` shows how often a due tick waited for an earlier scheduled
+handler, how many discovery cooldown writes finished and the longest write
+in milliseconds. A deferred tick runs once when the handler returns. `bot events 0` revokes all;
 the default is off. Source must also declare its named handlers using
 `events.on`. `bot events` shows the saved/effectively subscribed masks and
 bounded-dispatch counters; `source api events` describes the API. Event grants

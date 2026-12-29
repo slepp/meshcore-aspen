@@ -2,6 +2,12 @@
 #pragma once
 #include "WifiKissMultiplexer.h"
 #include "PacketReports.h"
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp_idf_version.h>
+#if ESP_IDF_VERSION_MAJOR == 4
+#include <esp_spi_flash.h>
+#endif
+#endif
 
 namespace onchip {
 class NativePacketHost final : public packet_engine::Host {
@@ -26,6 +32,7 @@ public:
   }
   struct Status {
     uint32_t faults = 0;
+    uint32_t waitPeakUs = 0, invokePeakUs = 0, waits = 0;
     char engine[32]{};
     packet_engine::Metadata packet;
     packet_engine::Fault lastFault = packet_engine::Fault::None;
@@ -44,7 +51,7 @@ private:
   bool running_ = false;
   packet_engine::PhyChange pendingPhy_;
   packet_engine::Metadata phyPacket_;
-  uint32_t phyStarted_ = 0;
+  uint32_t phyStarted_ = 0, started_ = 0;
 public:
   NativePacketHost(WifiKissMultiplexer &mux, Clock clock, Report report,
                    Snapshot snapshot = nullptr, Compose compose = nullptr,
@@ -102,6 +109,24 @@ public:
     fault("PHY controller", phyPacket_, packet_engine::Fault::ControlRejected);
   }
   uint32_t microsNow() override { return clock_ ? clock_() : 0; }
+#if defined(ARDUINO_ARCH_ESP32) && ESP_IDF_VERSION_MAJOR == 4
+  // An IDF flash erase suspends both cores and access to PSRAM. Serialize
+  // only the bounded, in-memory callback with cache-off operations. Never
+  // disable interrupts or hold this mutex during fault handling or TX.
+  void beginInvocation() override {
+    const uint32_t before = microsNow();
+    g_flash_guard_default_ops.op_lock();
+    started_ = microsNow();
+    const uint32_t wait = started_ - before;
+    if (wait >= 1000) ++status_.waits;
+    if (wait > status_.waitPeakUs) status_.waitPeakUs = wait;
+  }
+  void endInvocation() override {
+    const uint32_t elapsed = microsNow() - started_;
+    g_flash_guard_default_ops.op_unlock();
+    if (elapsed > status_.invokePeakUs) status_.invokePeakUs = elapsed;
+  }
+#endif
   void beginReports() override { if (reports_) reports_->start(); }
   bool report(uint8_t slot, const void *bytes, size_t size) override {
     return reports_ && reports_->stage(slot, bytes, size);
